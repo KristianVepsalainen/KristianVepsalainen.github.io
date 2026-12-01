@@ -5,7 +5,6 @@ date: "2026-12-01"
 author: "Kristian Vepsäläinen"
 categories: [talvi, avoin data, matkailu, bayesilaiset menetelmät, vastaskenaariot]
 lang: fi
-draft: true
 freeze: auto
 execute:
   warning: false

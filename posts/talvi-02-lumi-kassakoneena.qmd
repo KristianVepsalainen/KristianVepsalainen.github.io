@@ -1,0 +1,607 @@
+---
+title: "Talvi, osa 2: Lumi kassakoneena? Mitä lumi tuo talvimatkailulle Lapista Vermontiin"
+subtitle: "Majoitus kuukausittain 30 vuoden ajalta Suomesta, Ruotsista, Norjasta, Kanadasta ja Yhdysvalloista sekä lumen vaikutus euroina ja työpaikkoina"
+date: "2026-12-01"
+author: "Kristian Vepsäläinen"
+categories: [talvi, avoin data, matkailu, bayesilaiset menetelmät, vastaskenaariot]
+lang: fi
+draft: true
+freeze: auto
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Näytä koodi"
+    fig-width: 9
+    fig-height: 6
+---
+
+```{r}
+#| label: setup
+#| include: false
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+  library(knitr)
+  library(lubridate)
+  library(qs2)
+  library(here)
+})
+source(here("R", "talvi", "talvi-helpers.R"))
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+
+LUMI_N <- 151L                 # joulu–huhtikuun päiviä
+KORONA <- 2019:2021            # talvet 2019–20 ... 2021–22 jätetään pois mallista
+VERTAILU <- 2022:2024          # perustaso: talvet 2022–23 ... 2024–25
+theme_set(theme_minimal(base_size = 12) +
+            theme(panel.grid.minor = element_blank(), plot.title.position = "plot"))
+VARIT_MAA <- c(Suomi = "#1f5fa8", Ruotsi = "#e0a100", Norja = "#c0392b",
+               Kanada = "#7b3fa0", Yhdysvallat = "#2e8b57")
+fmt <- function(x, d = 0) formatC(x, format = "f", digits = d, big.mark = " ", decimal.mark = ",")
+pros <- function(b) 100 * (exp(b) - 1)    # log-muutos prosenteiksi
+```
+
+```{r}
+#| label: data
+#| include: false
+asemat <- qd_read(here("data", "talvi", "talvi_asemat.qs2"))
+kausi  <- qd_read(here("data", "talvi", "talvi_kausi.qs2"))
+fi     <- qd_read(here("data", "talvi", "fi_majoitus.qs2"))
+qcew   <- qd_read(here("data", "talvi", "qcew_talvi.qs2"))
+es     <- qd_read(here("data", "talvi", "eurostat_yopymiset.qs2"))
+sc     <- qd_read(here("data", "talvi", "statcan_seph.qs2"))
+sken   <- qd_read(here("data", "talvi", "talvi_skenaariot.qs2"))
+
+stopifnot(
+  all(c("taulu", "alue", "maa", "tieto", "pvm", "arvo") %in% names(fi)),
+  all(c("alue", "taso", "toimiala", "pvm", "tyolliset") %in% names(qcew)),
+  all(c("geo", "c_resid", "unit", "pvm", "yopymiset") %in% names(es)),
+  all(c("alue", "toimiala", "pvm", "tyolliset") %in% names(sc)),
+  all(c("alue", "skenaario", "lumipaivat_da") %in% names(sken))
+)
+
+MAA_NIMI <- c(FI = "Suomi", SE = "Ruotsi", NO = "Norja", CA = "Kanada", US = "Yhdysvallat")
+alueet <- asemat |>
+  distinct(alue, alue_nimi, maa) |>
+  mutate(alue_nimi = recode(alue_nimi, "Åland" = "Ahvenanmaa", "Helsinki-Uusimaa" = "Uusimaa",
+                            "Övre Norrland (Ruotsin Lappi ja Västerbotten)" = "Ruotsin Lappi ja Västerbotten"),
+         maa_fi = unname(MAA_NIMI[maa]),
+         alue_id = gsub("-", "_", alue))
+stopifnot(nrow(alueet) == 33L, !anyDuplicated(alueet$alue_nimi))
+
+# --- Lumi: lumipäivät 1.12.–30.4. alueen tyypillisellä asemalla (kuten osassa 1)
+paiva <- lue_paiva()
+lumi_as <- paiva |>
+  filter(month(pvm) %in% c(12L, 1L, 2L, 3L, 4L)) |>
+  mutate(kausi_alku = talvikausi_alku(pvm)) |>
+  group_by(alue, asema_id, kausi_alku) |>
+  summarise(n_obs = sum(!is.na(lumi_cm)), n_lumi = sum(lumi_cm >= 1, na.rm = TRUE), .groups = "drop") |>
+  mutate(kattavuus = n_obs / LUMI_N,
+         lumipaivat_da = if_else(kattavuus >= KATTAVUUS_RAJA,
+                                 pmin(round(n_lumi / pmin(kattavuus, 1)), LUMI_N), NA_real_)) |>
+  left_join(alueet |> select(alue, alue_id), by = "alue")
+rm(paiva); invisible(gc())
+
+lumi <- alue_sarja(lumi_as, "lumipaivat_da") |>
+  transmute(alue_id, kausi_alku, lumi = pmin(pmax(y, 0), LUMI_N)) |>
+  left_join(alueet, by = "alue_id")
+stopifnot(n_distinct(lumi$alue_id) == 33L, !anyDuplicated(lumi[c("alue_id", "kausi_alku")]))
+```
+
+Talvimatkailu on Suomessa iso asia. Lappi markkinoi itseään lumella, revontulilla ja joulupukilla, ja joulukuussa Lapin majoitusliikkeissä yövytään moninkertaisesti marraskuuhun verrattuna. Julkisessa keskustelussa toistetaan usein, että "lumi on Lapin öljyä" ja että lumettomat talvet uhkaavat koko elinkeinoa.
+
+Mutta kuinka paljon lumi oikeasti vaikuttaa siihen, tuleeko matkailija vai ei? Matkat varataan usein kuukausia etukäteen, kauan ennen kuin kukaan tietää, millainen talvesta tulee. Tässä kirjoituksessa asiaa tarkastellaan datalla kolmesta suunnasta:
+
+1. **Kuinka talvinen matkailu on?** Verrataan kuukausittaista majoitusta Suomen maakunnissa, Ruotsin ja Norjan pohjoisosissa, Kanadan territorioissa ja yhdeksässä talvisessa Yhdysvaltain osavaltiossa.
+2. **Seuraako matkailu lunta?** Käytetään hyväksi sitä, että talvet vaihtelevat sattumanvaraisesti: verrataan saman alueen lumisia ja vähälumisia talvia toisiinsa.
+3. **Mitä lumi on euroina ja työpaikkoina?** Lasketaan, mitä edellisessä osassa määritellyt neljä vertailutalvea tarkoittaisivat majoitusmyynnille ja majoitusalan työpaikoille.
+
+# Aineisto
+
+```{r}
+#| label: laatu
+fi_yop <- fi |> filter(taulu == "11iz", tieto == "Yöpymiset, lkm", tyyppi == "Kaikki majoitusliikkeet")
+q721   <- qcew |> filter(taso == "osavaltio", toimiala == "721")
+q_ski  <- qcew |> filter(taso == "osavaltio", toimiala == "713920")
+es_nr  <- es |> filter(unit == "NR", c_resid == "TOTAL")
+sc_acc <- sc |> filter(grepl("^Accommodation services|^Accommodation and food services", toimiala),
+                       alue != "CA")
+kanada_mukana <- nrow(sc_acc) > 0
+if (!kanada_mukana) {
+  warning("Statistics Canadan majoitusrivejä ei löytynyt; aja TALVI_RUN=statcan uudelleen. Kanada jätetään pois.")
+}
+
+laatu <- bind_rows(
+  fi_yop |> filter(maa == "Kaikki yhteensä", !alue %in% c("KOKO MAA", "MANNER-SUOMI")) |>
+    summarise(aineisto = "Tilastokeskus: yöpymiset (11iz)", alueita = n_distinct(alue),
+              alku = min(pvm), loppu = max(pvm), puuttuu = mean(is.na(arvo))),
+  q721 |> summarise(aineisto = "BLS QCEW: majoitusalan työlliset (721)", alueita = n_distinct(alue),
+                    alku = min(pvm), loppu = max(pvm), puuttuu = mean(is.na(tyolliset))),
+  q_ski |> summarise(aineisto = "BLS QCEW: laskettelukeskusten työlliset (713920)", alueita = n_distinct(alue),
+                     alku = min(pvm), loppu = max(pvm), puuttuu = mean(is.na(tyolliset))),
+  es_nr |> filter(geo %in% c("SE33", "NO07")) |>
+    summarise(aineisto = "Eurostat: yöpymiset (tour_occ_nin2m)", alueita = n_distinct(geo),
+              alku = min(pvm), loppu = max(pvm), puuttuu = mean(is.na(yopymiset))),
+  if (kanada_mukana) sc_acc |> summarise(aineisto = "Statistics Canada: majoituksen työlliset",
+                                         alueita = n_distinct(alue), alku = min(pvm), loppu = max(pvm),
+                                         puuttuu = mean(is.na(tyolliset)))
+) |>
+  mutate(jakso = paste(format(alku, "%m/%Y"), "–", format(loppu, "%m/%Y")),
+         `puuttuu %` = fmt(100 * puuttuu)) |>
+  select(aineisto, alueita, jakso, `puuttuu %`)
+kable(laatu, align = "lrlr", caption = "Aineistot, alueet, aikajaksot ja puuttuvien kuukausiarvojen osuus.")
+
+sc_puuttuu <- if (kanada_mukana) mean(is.na(sc_acc$tyolliset)) else NA_real_
+```
+
+Matkailua mitataan eri maissa eri tavoin, joten aineistoja on kahta lajia:
+
+- **Yöpymiset** (Suomi, Ruotsi, Norja): kuinka monta yötä majoitusliikkeissä on vietetty kuukaudessa. Suomen luvut ovat Tilastokeskuksen majoitustilastosta vuodesta 1995. Ruotsin Lapin ja Västerbottenin sekä Pohjois-Norjan luvut ovat EU:n tilastovirasto Eurostatista, mutta kuukausitasolla vasta vuodesta 2020 alkaen.
+- **Majoitusalan työlliset** (Yhdysvallat ja Kanada): kuinka moni on töissä hotelleissa ja muissa majoitusliikkeissä kunakin kuukautena. Yhdysvaltain luvut ovat työtilastovirasto BLS:n QCEW-aineistosta, joka perustuu työnantajien pakollisiin ilmoituksiin ja kattaa käytännössä kaikki palkansaajat. Mukana on myös erikseen **laskettelukeskusten** työlliset, mikä on suorin mahdollinen mittari lumen taloudelle.
+
+Molemmat mittarit kertovat saman asian eri puolilta: kun matkailijoita on paljon, öitä kertyy enemmän ja väkeä palkataan enemmän. Työllisyys reagoi kuitenkin loivemmin, koska vakituista henkilökuntaa ei irtisanota hiljaisiksi kuukausiksi.
+
+`r if (kanada_mukana) paste0("Kanadan territorioiden majoitusluvuista ", fmt(100 * sc_puuttuu), " % on salattu, koska yrityksiä on niin vähän, että yksittäisen yrityksen tiedot paljastuisivat. Kanada on siksi mukana vain siltä osin kuin lukuja on julkaistu.") else "Kanadan territorioiden majoitusluvut ovat niin harvoin julkaistuja, että Kanada jää tästä tarkastelusta pois."`
+
+# Kuinka talvinen matkailu on?
+
+```{r}
+#| label: kausiprofiili
+# Kuukausiprofiili vertailuvuosina: kuukauden arvo suhteessa saman vuoden
+# kuukausien keskiarvoon (100 = tavallinen kuukausi). Matkailuvuosi heinä–kesäkuu.
+matkailuvuosi <- function(pvm) if_else(month(pvm) >= 7, year(pvm), year(pvm) - 1L)
+profiili <- function(d, arvo, nimi, maa, mittari) {
+  d |>
+    mutate(mv = matkailuvuosi(pvm)) |>
+    filter(mv %in% VERTAILU) |>
+    group_by(mv) |>
+    filter(sum(!is.na(.data[[arvo]])) == 12L) |>
+    mutate(indeksi = 100 * .data[[arvo]] / mean(.data[[arvo]])) |>
+    ungroup() |>
+    group_by(kk = month(pvm)) |>
+    summarise(indeksi = mean(indeksi), .groups = "drop") |>
+    mutate(alue = nimi, maa = maa, mittari = mittari)
+}
+
+prof <- bind_rows(
+  map(c("Lappi", "Pohjois-Pohjanmaa", "Kainuu", "Uusimaa"), \(a)
+      profiili(fi_yop |> filter(alue == a, maa == "Kaikki yhteensä"), "arvo", a, "Suomi", "yöpymiset")),
+  profiili(es_nr |> filter(geo == "SE33", nace_r2 == "I551-I553"), "yopymiset",
+           "Ruotsin Lappi ja Västerbotten", "Ruotsi", "yöpymiset"),
+  profiili(es_nr |> filter(geo == "NO07", nace_r2 == "I551-I553"), "yopymiset",
+           "Pohjois-Norja", "Norja", "yöpymiset"),
+  map(c("US-VT", "US-NH", "US-MT", "US-AK", "US-MN", "US-ME"), \(a)
+      profiili(q721 |> filter(alue == a), "tyolliset", q721$alue_nimi[q721$alue == a][1],
+               "Yhdysvallat", "työlliset"))
+)
+if (isTRUE(sc_puuttuu < 0.5)) {
+  prof <- bind_rows(prof, map(c("CA-YT", "CA-NT"), \(a)
+    profiili(sc_acc |> filter(alue == a, grepl("^Accommodation services", toimiala)), "tyolliset",
+             sc_acc$alue_nimi[sc_acc$alue == a][1], "Kanada", "työlliset")))
+}
+prof <- prof |> mutate(kk_jarj = factor(month.abb[kk], levels = month.abb[c(7:12, 1:6)]))
+
+talviosuus <- prof |>
+  group_by(alue, maa, mittari) |>
+  summarise(talvi = sum(indeksi[kk %in% c(12, 1, 2, 3)]) / sum(indeksi) * 100, .groups = "drop") |>
+  arrange(desc(talvi))
+```
+
+```{r}
+#| label: fig-profiili
+#| fig-height: 8
+#| fig-cap: "Majoituksen kuukausiprofiili matkailuvuosina 2022–23 ... 2024–25. 100 tarkoittaa tavallista kuukautta; 200 kaksinkertaista. Varjostettu alue on talvikausi joulu–maaliskuu."
+ggplot(prof, aes(kk_jarj, indeksi, group = alue, colour = maa)) +
+  annotate("rect", xmin = 5.5, xmax = 9.5, ymin = -Inf, ymax = Inf, fill = "#deebf7", alpha = 0.6) +
+  geom_hline(yintercept = 100, colour = "grey50") +
+  geom_line(linewidth = 1) +
+  geom_point(size = 1.2) +
+  facet_wrap(~ reorder(alue, -indeksi * (kk %in% c(12, 1, 2, 3))), ncol = 4) +
+  scale_colour_manual(values = VARIT_MAA, name = NULL) +
+  scale_x_discrete(labels = c("hei", "elo", "syy", "lok", "mar", "jou", "tam", "hel", "maa", "huh", "tou", "kes")) +
+  labs(x = NULL, y = "Kuukausi suhteessa tavalliseen kuukauteen (100)",
+       title = "Missä talvi on sesonki?",
+       subtitle = "Suomi, Ruotsi ja Norja: yöpymiset. Yhdysvallat ja Kanada: majoitusalan työlliset.") +
+  theme(legend.position = "top", axis.text.x = element_text(size = 7))
+```
+
+**Miten kuvaa luetaan?** Jokainen pieni kuva on yksi alue. Vaaka-akselilla ovat kuukaudet heinäkuusta kesäkuuhun, jotta talvi näkyy yhtenäisenä jaksona keskellä (sininen varjostus). Viiva kertoo, kuinka vilkas kukin kuukausi on verrattuna alueen tavalliseen kuukauteen. Jos viiva käy 200:ssa, kuukautena yövytään kaksi kertaa niin paljon kuin keskimäärin. Jos se käy 50:ssä, puolet keskimääräisestä.
+
+Kuvasta näkyy, että "talvimatkailu" tarkoittaa hyvin eri asioita eri paikoissa. Alueella `r talviosuus$alue[1]` talvikuukausille joulu–maaliskuulle osuu `r fmt(talviosuus$talvi[1])` % koko vuoden majoituksesta, vaikka neljä kuukautta on kolmasosa vuodesta (33 %). Monella pohjoisella alueella matkailu on silti selvästi kesäpainotteista: esimerkiksi alueella `r talviosuus$alue[nrow(talviosuus)]` talvikuukausien osuus on vain `r fmt(talviosuus$talvi[nrow(talviosuus)])` %. Pelkkä pohjoinen sijainti tai kylmä talvi ei siis tee talvesta sesonkia. Sesongin tekevät rinteet, ohjelmapalvelut, lentoyhteydet ja markkinointi.
+
+```{r}
+#| label: talviosuus-taulu
+kable(talviosuus |> transmute(alue, maa, mittari, `joulu–maaliskuun osuus vuodesta %` = fmt(talvi)),
+      align = "lllr", caption = "Talvikuukausien osuus vuoden majoituksesta, matkailuvuodet 2022–23 ... 2024–25. Tasainen vuosi antaisi 33 %.")
+```
+
+## Laskettelukeskukset Yhdysvalloissa
+
+```{r}
+#| label: fig-laskettelu
+#| fig-height: 5
+#| fig-cap: "Laskettelukeskusten työlliset kuukausittain osavaltioittain, keskiarvo matkailuvuosilta 2022–23 ... 2024–25."
+ski_prof <- q_ski |>
+  mutate(mv = matkailuvuosi(pvm)) |>
+  filter(mv %in% VERTAILU, !is.na(tyolliset)) |>
+  group_by(alue_nimi, kk = month(pvm)) |>
+  summarise(tyolliset = mean(tyolliset), n = n(), .groups = "drop") |>
+  group_by(alue_nimi) |> filter(n() == 12L) |> ungroup() |>
+  mutate(kk_jarj = factor(month.abb[kk], levels = month.abb[c(7:12, 1:6)]))
+
+ggplot(ski_prof, aes(kk_jarj, tyolliset, group = alue_nimi, colour = alue_nimi)) +
+  geom_line(linewidth = 1) +
+  scale_y_continuous(labels = \(x) fmt(x)) +
+  scale_x_discrete(labels = c("hei", "elo", "syy", "lok", "mar", "jou", "tam", "hel", "maa", "huh", "tou", "kes")) +
+  labs(x = NULL, y = "Työllisiä", colour = NULL,
+       title = "Lumi työllistää: laskettelukeskusten henkilöstö kuukausittain") +
+  theme(legend.position = "right")
+
+ski_kerroin <- ski_prof |>
+  group_by(alue_nimi) |>
+  summarise(huippu = max(tyolliset), pohja = min(tyolliset), kerroin = huippu / pohja, .groups = "drop") |>
+  arrange(desc(huippu))
+```
+
+Laskettelukeskukset ovat lumen talouden puhtain esimerkki. Suurimmassa laskettelukeskusosavaltiossa `r ski_kerroin$alue_nimi[1]` keskuksissa on talven huippukuukautena noin `r fmt(ski_kerroin$huippu[1])` työntekijää ja hiljaisimpana kuukautena `r fmt(ski_kerroin$pohja[1])`, eli talvella työpaikkoja on `r fmt(ski_kerroin$kerroin[1], 1)`-kertainen määrä. Osa osavaltioista puuttuu kuvasta, koska niiden luvut on salattu liian pienen yritysmäärän vuoksi.
+
+# Kenen talvi? Lapin matkailijat asuinmaittain
+
+```{r}
+#| label: lappi-maat
+lappi_maat <- fi_yop |>
+  filter(alue == "Lappi", !maa %in% c("Kaikki yhteensä", "Ulkomaat"), !is.na(arvo)) |>
+  mutate(mv = matkailuvuosi(pvm)) |>
+  filter(mv %in% VERTAILU) |>
+  group_by(maa) |>
+  summarise(vuosi = sum(arvo) / length(VERTAILU),
+            talvi = sum(arvo[month(pvm) %in% c(12, 1, 2, 3)]) / length(VERTAILU),
+            joulukuu = sum(arvo[month(pvm) == 12]) / length(VERTAILU), .groups = "drop") |>
+  mutate(talvi_osuus = 100 * talvi / vuosi, joulu_osuus = 100 * joulukuu / vuosi) |>
+  filter(vuosi >= 10000) |>
+  arrange(desc(talvi_osuus))
+stopifnot(nrow(lappi_maat) >= 3, "Suomi" %in% lappi_maat$maa)
+```
+
+```{r}
+#| label: fig-lappi-maat
+#| fig-height: 5
+#| fig-cap: "Lapin yöpymiset asuinmaittain: kuinka suuri osa vuoden öistä on joulu–maaliskuussa (koko palkki) ja pelkästään joulukuussa (tumma osa). Matkailuvuodet 2022–23 ... 2024–25, maat joilla vähintään 10 000 yötä vuodessa."
+ggplot(lappi_maat, aes(y = reorder(maa, talvi_osuus))) +
+  geom_col(aes(x = talvi_osuus), fill = "#9ecae1") +
+  geom_col(aes(x = joulu_osuus), fill = "#2171b5") +
+  geom_vline(xintercept = 100 * 4 / 12, linetype = "dashed") +
+  geom_text(aes(x = talvi_osuus, label = paste0(fmt(talvi_osuus), " %")), hjust = -0.1, size = 3.5) +
+  scale_x_continuous(limits = c(0, 105)) +
+  labs(x = "% vuoden yöpymisistä", y = NULL,
+       title = "Kuka tulee Lappiin talvella?",
+       subtitle = "Katkoviiva: osuus, jos yöt jakautuisivat tasaisesti kuukausille")
+```
+
+**Miten kuvaa luetaan?** Jokainen palkki on yksi maa. Vaalea palkki kertoo, kuinka suuri osa maan asukkaiden Lapin-öistä osuu talvikuukausille, tumma osa pelkälle joulukuulle. Katkoviiva on kohta, jossa yöt jakautuisivat tasaisesti ympäri vuoden.
+
+Lapin talvi on ennen kaikkea ulkomaisten matkailijoiden talvi. Maasta `r lappi_maat$maa[1]` tulevien öistä `r fmt(lappi_maat$talvi_osuus[1])` % on joulu–maaliskuussa. Suomalaisten öistä talveen osuu `r fmt(lappi_maat$talvi_osuus[lappi_maat$maa == "Suomi"])` %. Tällä on merkitystä lumen kannalta: kaukaa tuleva matkailija varaa matkansa kuukausia etukäteen, eikä hän voi siirtää lomaansa lumitilanteen mukaan. Lähempää tuleva suomalainen voi.
+
+::: {.callout-note}
+## Faktalaatikko: mitä tutkimus tietää lumesta ja talvimatkailusta?
+
+Kansainvälinen tutkijaryhmä (Steiger, Scott, Abegg, Pons ja Aall) kävi vuonna 2019 läpi 119 tutkimusta, joissa on arvioitu ilmastonmuutoksen riskiä laskettelumatkailulle 27 maassa. Heidän mukaansa laskettelu on se matkailun laji, johon ilmastonmuutos vaikuttaa suorimmin ja nopeimmin, mutta vaikutuksen suuruus riippuu siitä, miten hiihtäjät ja keskukset sopeutuvat, esimerkiksi tykkilumella tai siirtymällä korkeammalle tai pohjoisemmaksi.
+
+Euroopan 2 234 hiihtokeskusta tarkastelleessa Nature Climate Change -lehden tutkimuksessa (François ym. 2023) arvioitiin, että ilman lumetusta 53 % keskuksista olisi erittäin suuressa lumiriskissä, jos maapallo lämpenee kaksi astetta, ja 98 %, jos se lämpenee neljä astetta.
+
+Suomen Lapista Falk ja Vieru (2017) tutkivat ulkomaisten matkailijoiden yöpymisiä alkutalvella vuosina 1996–2014 yhdeksästä tärkeimmästä lähtömaasta. He käyttivät aineistossaan myös Ilmatieteen laitoksen säätietoja. Heidän mukaansa ulkomaisten matkailijoiden talviyöpymiset Lapissa ovat lähes kolminkertaistuneet.
+
+*Lähteet: Steiger ym. (2019), Current Issues in Tourism 22(11), 1343–1379. François ym. (2023), Nature Climate Change 13, 935–942. Falk & Vieru (2017), Current Issues in Tourism.*
+:::
+
+# Seuraako matkailu lunta?
+
+```{r}
+#| label: indeksi
+# Talvi-indeksi = log(talven majoitus / edeltävän kesän majoitus).
+# Talvi: joulukuu (vuosi s) ja tammi–maaliskuu (s+1). Kesä: kesä–elokuu (s).
+# Kun talvea verrataan saman alueen samaan matkailuvuoteen kuuluvaan kesään,
+# indeksistä katoavat tekijät, jotka nostavat tai laskevat koko vuoden
+# matkailua: talouden suhdanteet, valuuttakurssit, uudet hotellit ja
+# lentoyhteydet. Jäljelle jää talven oma menestys.
+talvi_indeksi <- function(d, arvo, summa = TRUE) {
+  f <- if (summa) sum else mean
+  d |>
+    mutate(kk = month(pvm), v = year(pvm),
+           kausi_alku = case_when(kk == 12 ~ v, kk %in% 1:3 ~ v - 1L, kk %in% 6:8 ~ v, TRUE ~ NA_integer_),
+           osa = case_when(kk %in% c(12, 1, 2, 3) ~ "talvi", kk %in% 6:8 ~ "kesa")) |>
+    filter(!is.na(kausi_alku)) |>
+    mutate(tarvitaan = if_else(osa == "talvi", 4L, 3L)) |>   # kaikki kuukaudet oltava mukana
+    group_by(kausi_alku, osa) |>
+    summarise(arvo = if (sum(!is.na(.data[[arvo]])) == first(tarvitaan))
+                       f(.data[[arvo]], na.rm = TRUE) else NA_real_, .groups = "drop") |>
+    pivot_wider(names_from = osa, values_from = arvo) |>
+    filter(!is.na(talvi), !is.na(kesa), talvi > 0, kesa > 0) |>
+    mutate(indeksi = log(talvi / kesa))
+}
+
+fi_alueet <- alueet |> filter(maa == "FI")
+stopifnot(all(fi_alueet$alue_nimi %in% unique(fi_yop$alue)))
+
+ind_fi <- map(fi_alueet$alue_nimi, \(a)
+  talvi_indeksi(fi_yop |> filter(alue == a, maa == "Kaikki yhteensä"), "arvo", TRUE) |>
+    mutate(alue_nimi = a)) |> list_rbind() |>
+  mutate(mittari = "yöpymiset")
+ind_us <- map(unique(q721$alue), \(a)
+  talvi_indeksi(q721 |> filter(alue == a), "tyolliset", FALSE) |>
+    mutate(alue_nimi = q721$alue_nimi[q721$alue == a][1])) |> list_rbind() |>
+  mutate(mittari = "työlliset")
+
+indeksi <- bind_rows(ind_fi, ind_us) |>
+  left_join(alueet |> select(alue_nimi, alue_id, maa_fi), by = "alue_nimi") |>
+  left_join(lumi |> select(alue_id, kausi_alku, lumi), by = c("alue_id", "kausi_alku")) |>
+  filter(!kausi_alku %in% KORONA, !is.na(lumi)) |>
+  mutate(t = (kausi_alku - 2010) / 10, lumi10 = lumi / 10)
+stopifnot(!anyNA(indeksi$alue_id), !anyDuplicated(indeksi[c("alue_id", "kausi_alku")]),
+          n_distinct(indeksi$alue_id) == 28L)
+```
+
+Tähän asti on katsottu, *milloin* matkailijat tulevat. Nyt kysytään, tulevatko he *lumen takia*. Kysymys on vaikeampi kuin miltä se näyttää. Lapissa on aina enemmän lunta ja enemmän talvimatkailijoita kuin Uudellamaalla, mutta se ei todista, että lumi tuo matkailijat. Lapissa on myös tunturit, hiihtokeskukset, revontulet ja joulupukki.
+
+Siksi tässä ei verrata alueita toisiinsa, vaan **saman alueen talvia toisiinsa**. Lumen määrä vaihtelee talvesta toiseen sattumanvaraisesti: kukaan ei päätä, että tänä talvena Vermontissa on vähän lunta. Jos matkailu seuraa lunta, lumisina talvina talvimatkailun pitäisi olla vilkkaampaa kuin vähälumisina samalla alueella. Tällaista asetelmaa kutsutaan **luonnolliseksi kokeeksi**: luonto arpoo "käsittelyn", ja tutkija vain kirjaa tuloksen.
+
+**Talvi-indeksi.** Matkailu kasvaa ja supistuu monesta muustakin syystä: talouden suhdanteiden, valuuttakurssien ja uusien lentoyhteyksien vuoksi. Siksi kunkin talven majoitusta verrataan saman alueen *edeltävän kesän* majoitukseen. Jos uusi hotelli tai suhdanne nostaa koko vuoden majoitusta, se nostaa sekä talvea että kesää, eikä talvi-indeksi muutu. Indeksi kasvaa vain, jos talvi menestyy kesään nähden. Suomessa indeksi lasketaan yöpymisistä, Yhdysvalloissa majoitusalan työllisistä. Ruotsin ja Norjan aineisto alkaa vasta vuodesta 2020, joten niitä ei voi käyttää tähän. Talvet 2019–20 ... 2021–22 on jätetty pois, koska koronapandemia sekoitti matkailun.
+
+**Malli.** Talvi-indeksiä selitetään talven lumipäivillä, ja jokaiselle alueelle annetaan oma tasonsa ja oma pitkän aikavälin suuntansa. Lumen vaikutus arvioidaan pelkästään siitä, miten talvet poikkeavat alueen omasta suunnasta. Malli on bayesilainen, ja sen tulos on jakauma kaikista lumen vaikutuksista, jotka ovat aineiston valossa uskottavia.
+
+```{r}
+#| label: malli-yhteinen
+X <- model.matrix(~ 0 + alue_id + alue_id:t + lumi10, data = indeksi)
+m_yht <- bayes_lm(X, indeksi$indeksi)
+b_lumi <- m_yht$b[, "lumi10"]
+vaik <- quantile(pros(b_lumi), c(0.05, 0.5, 0.95))
+p_pos <- mean(b_lumi > 0)
+p_klass <- m_yht$p_arvo["lumi10"]
+```
+
+**Tulos.** Kun talvessa on kymmenen lumipäivää enemmän kuin alueella tavallisesti, talven majoitus suhteessa kesään on mallin mukaan `r fmt(vaik[2], 1)` % suurempi. 90 %:n todennäköisyydellä vaikutus on välillä `r fmt(vaik[1], 1)` ... `r fmt(vaik[3], 1)` %. Todennäköisyys sille, että lumi lisää talvimatkailua eikä vähennä sitä, on `r fmt(100 * p_pos)` %. Klassinen t-testi antaa saman tuloksen toisella kielellä: jos lumella ei olisi mitään vaikutusta, näin suuren tai suuremman yhteyden näkisi sattumalta todennäköisyydellä `r if (p_klass < 0.001) "alle 0,001" else fmt(p_klass, 3)` (p-arvo).
+
+<!-- TARKISTA ensimmäisen renderöinnin jälkeen: vaikutuksen suunta ja suuruus vastaavat tekstiä. -->
+
+## Alueittain
+
+```{r}
+#| label: malli-alueittain
+alue_mallit <- indeksi |>
+  group_by(alue_id, alue_nimi, maa_fi, mittari) |>
+  filter(n() >= 12, sd(lumi) >= 3) |>     # lumen täytyy vaihdella talvesta toiseen
+  group_modify(\(d, k) {
+    f <- bayes_lm(cbind(vakio = 1, t = d$t, lumi10 = d$lumi10), d$indeksi)
+    tibble(n = nrow(d), lumi_sd = sd(d$lumi),
+           med = median(pros(f$b[, "lumi10"])),
+           q05 = quantile(pros(f$b[, "lumi10"]), 0.05), q95 = quantile(pros(f$b[, "lumi10"]), 0.95),
+           p_pos = mean(f$b[, "lumi10"] > 0), p = unname(f$p_arvo["lumi10"]))
+  }) |>
+  ungroup() |>
+  mutate(p_holm = p.adjust(p, "holm"))
+
+ei_vaihtelua <- indeksi |> group_by(alue_nimi) |> summarise(s = sd(lumi), .groups = "drop") |>
+  filter(s < 3) |> pull(alue_nimi)
+```
+
+```{r}
+#| label: fig-alueittain
+#| fig-height: 7
+#| fig-cap: "Kymmenen lisälumipäivän vaikutus talvimatkailuun alueittain (mediaani ja 90 %:n uskottavuusväli). Pystyviiva: kaikkien alueiden yhteinen arvio."
+ggplot(alue_mallit, aes(y = reorder(alue_nimi, med), colour = maa_fi)) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_vline(xintercept = vaik[2], linetype = "dashed") +
+  geom_linerange(aes(xmin = q05, xmax = q95), linewidth = 1) +
+  geom_point(aes(x = med), size = 2) +
+  scale_colour_manual(values = VARIT_MAA, name = NULL) +
+  labs(x = "Talvimatkailun muutos (%), kun talvessa on 10 lumipäivää enemmän", y = NULL,
+       title = "Missä lumi näkyy kassassa?") +
+  theme(legend.position = "top")
+```
+
+**Miten kuvaa luetaan?** Jokainen rivi on yksi alue. Piste on mallin paras arvio siitä, kuinka monta prosenttia talvimatkailu kasvaa, kun talvessa on kymmenen lumipäivää tavallista enemmän. Viiva näyttää 90 %:n uskottavuusvälin: aineiston valossa todellinen vaikutus on 90 %:n todennäköisyydellä viivan kohdalla. Jos viiva ylittää nollan, aineisto ei pysty sanomaan, onko vaikutus myönteinen vai kielteinen. Katkoviiva on kaikkien alueiden yhteinen arvio.
+
+Kuvasta puuttuvat alueet, joilla lumi ei juuri vaihtele talvesta toiseen: `r paste(ei_vaihtelua, collapse = ", ")`. Niissä lunta on käytännössä joka talvi koko joulu–huhtikuun, joten luonnollista koetta ei synny. Lumi on siellä vakio eikä muuttuja, ja juuri siksi se on Lapille niin arvokas: kukaan ei peru matkaa siksi, että Lapissa ei olisi lunta.
+
+Yksittäisten alueiden arviot ovat epävarmoja, koska kultakin alueelta on vain parikymmentä talvea. Kun alueiden p-arvot korjataan monitestausta varten Holmin menetelmällä, `r sum(alue_mallit$p_holm < 0.05)` alueella `r nrow(alue_mallit)`:stä yhteys on tilastollisesti merkitsevä. Yhteinen arvio on tarkempi, koska se kokoaa tiedon kaikilta alueilta.
+
+## Ajaako etelän lumettomuus suomalaiset Lappiin?
+
+```{r}
+#| label: korvaavuus
+uus_lumi <- lumi |> filter(alue_nimi == "Uusimaa") |> select(kausi_alku, lumi_uus = lumi)
+lap_lumi <- lumi |> filter(alue_nimi == "Lappi") |> select(kausi_alku, lumi_lap = lumi)
+
+korv_data <- map(c("Suomi", "Ulkomaat"), \(m)
+  talvi_indeksi(fi_yop |> filter(alue == "Lappi", maa == m), "arvo", TRUE) |> mutate(maa = m)) |>
+  list_rbind() |>
+  left_join(uus_lumi, by = "kausi_alku") |>
+  left_join(lap_lumi, by = "kausi_alku") |>
+  filter(!kausi_alku %in% KORONA, !is.na(lumi_uus), !is.na(lumi_lap)) |>
+  mutate(t = (kausi_alku - 2010) / 10)
+
+korv <- korv_data |>
+  group_by(maa) |>
+  group_modify(\(d, k) {
+    X <- cbind(vakio = 1, t = d$t, lumi_uus10 = d$lumi_uus / 10)
+    if (sd(d$lumi_lap) >= 1) X <- cbind(X, lumi_lap10 = d$lumi_lap / 10)
+    f <- bayes_lm(X, d$indeksi)
+    tibble(n = nrow(d), med = median(pros(f$b[, "lumi_uus10"])),
+           q05 = quantile(pros(f$b[, "lumi_uus10"]), 0.05), q95 = quantile(pros(f$b[, "lumi_uus10"]), 0.95),
+           p_neg = mean(f$b[, "lumi_uus10"] < 0), p = unname(f$p_arvo["lumi_uus10"]))
+  }) |>
+  ungroup()
+k_fi <- korv |> filter(maa == "Suomi"); k_ul <- korv |> filter(maa == "Ulkomaat")
+```
+
+Lumi voi vaikuttaa matkailuun myös toisin päin. Kun Etelä-Suomessa ei ole lunta, hiihtämään pääsee vain pohjoisessa. Jos tämä pitää paikkansa, suomalaisten Lapin-matkailun pitäisi vilkastua juuri niinä talvina, kun Uudellamaalla on vähän lunta.
+
+Tätä voi testata, ja testiin voi rakentaa **lumetestin vertailuryhmän**: ulkomaiset matkailijat. Lontoolaisen tai pariisilaisen matkapäätökseen ei pitäisi vaikuttaa se, onko Helsingissä lunta. Jos Uudenmaan lumi "vaikuttaa" myös ulkomaisiin matkailijoihin, yhteys johtuu jostain muusta, esimerkiksi siitä, että vähälumiset talvet ovat yleisesti lämpimiä koko Euroopassa.
+
+- **Suomalaiset:** kymmenen lumipäivää enemmän Uudellamaalla muuttaa suomalaisten Lapin-talvimatkailua `r fmt(k_fi$med, 1)` % (90 %:n väli `r fmt(k_fi$q05, 1)` ... `r fmt(k_fi$q95, 1)` %). Todennäköisyys sille, että etelän lumi *vähentää* suomalaisten Lapin-matkoja, on `r fmt(100 * k_fi$p_neg)` %.
+- **Ulkomaiset (vertailuryhmä):** sama luku on `r fmt(k_ul$med, 1)` % (`r fmt(k_ul$q05, 1)` ... `r fmt(k_ul$q95, 1)` %).
+
+<!-- TARKISTA ensimmäisen renderöinnin jälkeen: tulkitse sen mukaan, onko suomalaisten vaikutus negatiivinen ja ulkomaisten nollan tuntumassa. -->
+
+Jos suomalaisten luku on selvästi negatiivinen ja ulkomaisten lähellä nollaa, etelän vähäluminen talvi siirtää kotimaista matkailua pohjoiseen. Silloin etelän lumettomuus on Lapille osittain hyvä uutinen, ja ilmastonmuutoksen vaikutus Lapin matkailuun voi olla lähivuosikymmeninä pienempi tai jopa myönteinen, kunhan lumi pysyy Lapissa.
+
+# Mitä lumi on euroina ja työpaikkoina?
+
+```{r}
+#| label: euroina
+# Perustaso vertailuvuosina 2022–2024: talven (joulu–maalisk.) majoitus.
+hinta <- fi |>
+  filter(taulu == "11ix", tieto == "Yöpymisen keskihinta", tyyppi == "Kaikki majoitusliikkeet",
+         month(pvm) %in% c(12, 1, 2, 3)) |>
+  mutate(kausi_alku = if_else(month(pvm) == 12, year(pvm), year(pvm) - 1L)) |>
+  filter(kausi_alku %in% VERTAILU) |>
+  group_by(alue) |> summarise(hinta = mean(arvo, na.rm = TRUE), .groups = "drop")
+hinta_koko <- hinta$hinta[hinta$alue == "KOKO MAA"]
+stopifnot(length(hinta_koko) == 1L, is.finite(hinta_koko))
+
+perus <- indeksi |>
+  filter(kausi_alku %in% VERTAILU) |>
+  group_by(alue_id, alue_nimi, maa_fi, mittari) |>
+  summarise(talvi = mean(talvi), .groups = "drop") |>
+  left_join(hinta, by = c("alue_nimi" = "alue")) |>
+  mutate(hinta = if_else(maa_fi == "Suomi" & !is.finite(hinta), hinta_koko, hinta))
+
+# Vertailutalvien lumipäivät samalla mittarilla kuin mallissa (alueen
+# tyypillinen asema): S0 = talvien 1991–2020 keskiarvo, S1 ja S2 = vertailutalven
+# oma arvo (talvi sarakkeesta kausi), S3 = S0 + osan 1 muutos 2050-talveen.
+s0_oma <- lumi |> filter(kausi_alku %in% 1991:2020) |>
+  group_by(alue_id) |> summarise(s0 = mean(lumi), .groups = "drop")
+sk_lumi <- sken |>
+  select(alue, skenaario, kausi, lumipaivat_da) |>
+  left_join(alueet |> select(alue, alue_id), by = "alue") |>
+  group_by(alue_id) |>
+  mutate(s3_delta = lumipaivat_da - lumipaivat_da[skenaario == "S0 normaalitalvi"]) |>
+  ungroup() |>
+  filter(skenaario != "S0 normaalitalvi") |>
+  mutate(kausi_alku = suppressWarnings(as.integer(substr(kausi, 1, 4)))) |>
+  left_join(lumi |> select(alue_id, kausi_alku, lumi_kausi = lumi), by = c("alue_id", "kausi_alku")) |>
+  left_join(s0_oma, by = "alue_id") |>
+  mutate(lumi_sk = if_else(skenaario == "S3 2050-talvi", pmin(pmax(s0 + s3_delta, 0), LUMI_N), lumi_kausi),
+         ero10 = (lumi_sk - s0) / 10) |>
+  select(alue_id, skenaario, kausi, lumi_sk, s0, ero10)
+puuttuvat_sk <- sk_lumi |> filter(is.na(ero10)) |> left_join(alueet, by = "alue_id")
+if (nrow(puuttuvat_sk)) {
+  warning("Vertailutalven lumi puuttuu: ",
+          paste(puuttuvat_sk$alue_nimi, puuttuvat_sk$skenaario, collapse = "; "))
+  sk_lumi <- sk_lumi |> filter(!is.na(ero10))
+}
+
+# Vaikutus arvonnoittain yhteisellä lumikertoimella
+vaikutus <- perus |>
+  inner_join(sk_lumi, by = "alue_id", relationship = "one-to-many") |>
+  mutate(draws = map(ero10, \(e) exp(b_lumi * e) - 1)) |>
+  select(alue_id, alue_nimi, maa_fi, mittari, skenaario, talvi, hinta, ero10, draws) |>
+  unnest_longer(draws, values_to = "muutos", indices_to = "draw") |>
+  mutate(muutos_luonnollinen = talvi * muutos,     # öitä tai työllisiä (kuukausikeskiarvo)
+         euroa = if_else(maa_fi == "Suomi", muutos_luonnollinen * hinta, NA_real_))
+stopifnot(n_distinct(vaikutus$draw) == length(b_lumi))
+
+# Sarjan yhteinen tulosformaatti
+tase <- vaikutus |>
+  transmute(alue = alueet$alue[match(alue_id, alueet$alue_id)], mittari = if_else(
+              maa_fi == "Suomi", "talven majoitusmyynti", "talven majoitusalan työlliset"),
+            skenaario, draw, arvo_luonnollinen = muutos_luonnollinen,
+            yksikko = if_else(maa_fi == "Suomi", "yöpymistä talvessa", "työllistä (kk-keskiarvo)"),
+            euroa)
+tallenna_atom(tase, here("data", "talvi", "p02_tase_draws.qs2"))
+
+yht_fi <- vaikutus |>
+  filter(maa_fi == "Suomi") |>
+  group_by(skenaario, draw) |> summarise(euroa = sum(euroa), oita = sum(muutos_luonnollinen), .groups = "drop") |>
+  group_by(skenaario) |>
+  summarise(e_med = median(euroa), e_q05 = quantile(euroa, 0.05), e_q95 = quantile(euroa, 0.95),
+            o_med = median(oita), .groups = "drop")
+yht_us <- vaikutus |>
+  filter(maa_fi == "Yhdysvallat") |>
+  group_by(skenaario, draw) |> summarise(tyo = sum(muutos_luonnollinen), .groups = "drop") |>
+  group_by(skenaario) |>
+  summarise(t_med = median(tyo), t_q05 = quantile(tyo, 0.05), t_q95 = quantile(tyo, 0.95), .groups = "drop")
+```
+
+Lopuksi lumen vaikutus muutetaan rahaksi ja työpaikoiksi. Siihen tarvitaan edellisessä osassa määritellyt neljä vertailutalvea: **normaalitalvi** (alueen talvien 1991–2020 keskiarvo), **lauha talvi** (alueen lauhin havaittu talvi), **kova talvi** (talvi, jota kylmempiä on ollut vain joka kymmenes vuosi) ja **2050-talvi** (tyypillinen talvi, jos kehitys jatkuu samanlaisena kuin vuodesta 1961). Jokaiselle lasketaan, kuinka paljon talvimatkailu muuttuisi normaalitalveen verrattuna, jos lumipäiviä olisi sen verran kuin vertailutalvessa.
+
+Suomessa muutos lasketaan yöpymisinä ja kerrotaan Tilastokeskuksen ilmoittamalla yöpymisen keskihinnalla talvikuukausina 2022–2025. Tulos on **majoitusmyynnin** muutos euroina. Se on varovainen arvio matkailun kokonaisrahavirrasta, koska matkailijat käyttävät rahaa myös ravintoloihin, hissilippuihin, ohjelmapalveluihin ja kauppoihin. Yhdysvalloissa muutos lasketaan majoitusalan työpaikkoina.
+
+```{r}
+#| label: euro-taulu
+kable(yht_fi |>
+        left_join(yht_us, by = "skenaario") |>
+        transmute(vertailutalvi = sub("^S\\d ", "", skenaario),
+                  `Suomi: majoitusmyynti, milj. €` = paste0(fmt(e_med / 1e6, 1), " (", fmt(e_q05 / 1e6, 1), " … ", fmt(e_q95 / 1e6, 1), ")"),
+                  `Suomi: yöpymiset` = fmt(o_med),
+                  `USA: majoitusalan työpaikat` = paste0(fmt(t_med), " (", fmt(t_q05), " … ", fmt(t_q95), ")")),
+      align = "lrrr",
+      caption = "Talven majoitusmyynnin ja majoitusalan työpaikkojen muutos normaalitalveen verrattuna, kun lumipäivien määrä vastaa vertailutalvea. Suluissa 90 %:n uskottavuusväli. Suomi: 19 maakuntaa yhteensä. USA: 9 osavaltiota yhteensä.")
+```
+
+```{r}
+#| label: fig-euroina
+#| fig-height: 6
+#| fig-cap: "Lauhan talven vaikutus talven majoitusmyyntiin Suomen maakunnissa (milj. €, mediaani ja 90 %:n uskottavuusväli)."
+vaikutus |>
+  filter(maa_fi == "Suomi", skenaario == "S1 lauha talvi") |>
+  group_by(alue_nimi) |>
+  summarise(med = median(euroa) / 1e6, q05 = quantile(euroa, 0.05) / 1e6, q95 = quantile(euroa, 0.95) / 1e6,
+            .groups = "drop") |>
+  ggplot(aes(y = reorder(alue_nimi, med))) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_linerange(aes(xmin = q05, xmax = q95), linewidth = 1, colour = "#d6604d") +
+  geom_point(aes(x = med), size = 2, colour = "#d6604d") +
+  labs(x = "Muutos talven majoitusmyynnissä, milj. €", y = NULL,
+       title = "Mitä lauha talvi maksaa majoitusalalle maakunnittain?")
+```
+
+**Miten kuvaa luetaan?** Jokainen rivi on maakunta. Piste on arvio siitä, kuinka monta miljoonaa euroa talven majoitusmyynti muuttuisi, jos talvi olisi yhtä vähäluminen kuin maakunnan lauhin talvi viimeisten 35 vuoden ajalta. Viiva on 90 %:n uskottavuusväli. Lapin luku on pieni, vaikka Lapin talvimatkailu on suurta, koska Lapissa lauhinkin talvi on ollut luminen.
+
+# Rajoitukset
+
+- **Lumi ei ole ainoa sää.** Lumisina talvina on usein myös pakkasta ja kirkkaita päiviä, ja ne voivat itsessään houkutella tai karkottaa matkailijoita. Malli kertoo lumisen talven kokonaisvaikutuksen, ei pelkän lumen.
+- **Tykkilumi.** Laskettelukeskukset tekevät lunta itse, mikä vaimentaa luonnonlumen vaikutusta. Siksi vaikutus voi olla luonnonlumen kannalta *aliarvio*: ilman lumetusta vähäluminen talvi maksaisi enemmän.
+- **Yöpymiset eivät ole kaikki matkailu.** Mökeillä, sukulaisten luona ja yksityisissä vuokramökeissä yövytään paljon. Ne eivät näy majoitustilastossa. Euromäärät koskevat vain majoitusliikkeiden myyntiä.
+- **Kesä vertailukohtana.** Talvi-indeksi olettaa, että kesän majoitus ei riipu edeltävän talven lumesta. Tämä on luonteva oletus, mutta jos esimerkiksi lumisen talven jälkeinen kevät pidentää kesäsesonkia, vaikutus voi hieman vääristyä.
+- **Yhteinen kerroin.** Euroiksi muuntamisessa kaikille alueille käytetään yhteistä lumikerrointa, koska yksittäisten alueiden arviot ovat liian epävarmoja. Todellisuudessa vaikutus vaihtelee alueittain.
+- **Ruotsi, Norja ja Kanada.** Niistä on vain kuvailevaa tietoa, koska kuukausiaineisto on liian lyhyt tai liian usein salattu.
+
+# Miten dataa ja analyysiä voi käyttää käytännössä?
+
+- **Kunnan ja maakunnan elinkeinopolitiikka** voi arvioida, kuinka suuri osa alueen matkailutuloista on lumesta riippuvaista ja kuinka paljon kesä- ja ympärivuotisen matkailun kehittäminen vähentäisi riskiä.
+- **Matkailuyritys** voi mitoittaa kausityöntekijöiden määrän ja rekrytoinnin ajoituksen lumen todennäköisyyden mukaan.
+- **Lentoyhtiöt ja matkanjärjestäjät** voivat käyttää etelän lumitilannetta kotimaisen kysynnän ennusteessa.
+
+# Miten tätä voi hyödyntää yrityksessä?
+
+- **Markkinointibudjetti sään mukaan.** Jos etelän lumeton talvi lisää suomalaisten matkoja pohjoiseen, pohjoisen matkailuyrityksen kannattaa ohjata markkinointia etelän kaupunkeihin juuri silloin, kun niissä ei ole lunta. Sääennuste toimii mainoskampanjan käynnistimenä.
+- **Lumitakuu hinnoiteltuna.** Kun tiedetään, kuinka paljon lumi vaikuttaa kysyntään ja kuinka usein vähäluminen talvi osuu kohdalle, lumitakuun tai rahat takaisin -lupauksen kustannus voidaan laskea etukäteen. Lupaus voi kääntää asiakkaan epävarmuuden myyntivaltiksi.
+- **Sääsidonnainen rahoitus.** Pankki tai vakuutusyhtiö voi tarjota matkailuyritykselle lainan tai vakuutuksen, jonka ehdot joustavat lumipäivien mukaan. Yrityksen kassavirtariski pienenee, ja rahoittaja tietää, mistä riski koostuu.
+- **Kilpailijan ja oman kysynnän erottaminen.** Sama talvi-indeksi toimii minkä tahansa yrityksen omaan myyntiin: kun myyntiä verrataan saman vuoden kesään ja säähän, nähdään, mikä osa vaihtelusta johtuu säästä ja mikä omista päätöksistä.
+
+Jos haluat tietää, kuinka paljon sää tai jokin muu sattumanvarainen tekijä vaikuttaa oman organisaatiosi myyntiin, ota yhteyttä osoitteessa [kristianvepsalainen.com](https://www.kristianvepsalainen.com).
+
+# Lähteet
+
+**Aineistot**
+
+- Tilastokeskus: Majoitustilasto, taulut 11iz, 11ix ja 11lm (CC BY 4.0).
+- U.S. Bureau of Labor Statistics: Quarterly Census of Employment and Wages (QCEW), toimialat 721, 713920 ja 10.
+- Statistics Canada: taulu 14-10-0201-01, Employment by industry, monthly, unadjusted for seasonality.
+- Eurostat: tour_occ_nin2m, Nights spent at tourist accommodation establishments by NUTS 2 regions, monthly.
+- Ilmatieteen laitos ja NOAA GHCN-Daily: lumensyvyys (kuten sarjan ensimmäisessä osassa).
+
+**Tutkimukset**
+
+- Falk, M. & Vieru, M. (2017). International tourism demand to Finnish Lapland in the early winter season. *Current Issues in Tourism*. <https://doi.org/10.1080/13683500.2017.1412406>
+- François, H. ym. (2023). Climate change exacerbates snow-water-energy challenges for European ski tourism. *Nature Climate Change* 13, 935–942. <https://doi.org/10.1038/s41558-023-01759-5>
+- Steiger, R., Scott, D., Abegg, B., Pons, M. & Aall, C. (2019). A critical review of climate change risk for ski tourism. *Current Issues in Tourism* 22(11), 1343–1379. <https://doi.org/10.1080/13683500.2017.1410110>

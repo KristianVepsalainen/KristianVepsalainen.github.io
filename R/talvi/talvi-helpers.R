@@ -227,7 +227,8 @@ px_lue <- function(polku) {
   tavut <- readBin(polku, "raw", n = min(file.size(polku), 200000L))
   koodaus <- if (validUTF8(rawToChar(tavut[tavut != as.raw(0)]))) "UTF-8" else "ISO-8859-1"
   eka <- readLines(polku, n = 1L, encoding = koodaus, warn = FALSE)
-  erotin <- if (grepl("\t", eka)) "\t" else if (grepl(";", eka)) ";" else ","
+  # Erotin: sarkain, puolipiste, välilyönti (PxWebin "välilyönnein eroteltu", kentät lainausmerkeissä) tai pilkku
+  erotin <- if (grepl("\t", eka)) "\t" else if (grepl(";", eka)) ";" else if (grepl('" "', eka, fixed = TRUE)) " " else ","
   raaka <- read_delim(polku, delim = erotin, col_types = cols(.default = col_character()),
                       na = PX_PUUTTUVA, locale = locale(encoding = koodaus),
                       progress = FALSE, show_col_types = FALSE, trim_ws = TRUE,
@@ -288,4 +289,22 @@ px_lue <- function(polku) {
                          paste(utils::head(huonot$arvo_txt), collapse = ", "))
   stopifnot(!anyNA(out$pvm))
   out |> select(all_of(id_sar), tieto, aika, pvm, ennakko, arvo)
+}
+
+# Ajaa qmd-postauksen koodilohkot alusta annettuun lohkoon asti (mukaan lukien)
+# globaaliin ympäristöön, jolloin tulokset voi tutkia konsolissa ilman renderöintiä.
+# Esim. aja_lohkoon("temp/talvi/talvi-07-hitaampi-talvi.qmd", "vastaskenaariot")
+# Ilman label-argumenttia tulostaa lohkojen nimet.
+aja_lohkoon <- function(qmd, label = NULL, envir = globalenv()) {
+  tmp <- tempfile(fileext = ".R")
+  knitr::purl(qmd, output = tmp, documentation = 1, quiet = TRUE)
+  src <- readLines(tmp, encoding = "UTF-8", warn = FALSE)
+  nimet <- sub("^#\\|\\s*label:\\s*", "", grep("^#\\|\\s*label:", src, value = TRUE))
+  if (is.null(label)) return(nimet)
+  i <- grep(paste0("^#\\|\\s*label:\\s*", label, "\\s*$"), src)
+  if (!length(i)) stop("Lohkoa '", label, "' ei löydy. Lohkot: ", paste(nimet, collapse = ", "))
+  rajat <- grep("^## ----", src)
+  loppu <- if (any(rajat > i)) min(rajat[rajat > i]) - 1L else length(src)
+  eval(parse(text = src[seq_len(loppu)], encoding = "UTF-8"), envir = envir)
+  invisible(nimet[seq_len(match(label, nimet))])
 }

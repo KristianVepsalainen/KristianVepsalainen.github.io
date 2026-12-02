@@ -1,0 +1,390 @@
+---
+title: "Julkinen raha ei valehtele, osa 5: Ilmoitettu vastaan laskutettu"
+description: "Hilma kertoo, mitä julkinen sektori aikoo ostaa. Ostolaskut kertovat, mitä se oikeasti maksaa. Kun nämä yhdistetään toimittajan Y-tunnuksella, näkyy, kuinka suuri osa rahasta ei koskaan kulje julkisen kilpailutuksen kautta."
+author: "Kristian Vepsäläinen"
+date: 2026-12-02
+categories: [Hilma, julkiset hankinnat, ostolaskut, avoin data, bayes, ennustaminen]
+lang: fi
+draft: true
+format:
+  html:
+    code-fold: true
+    code-summary: "Näytä koodi"
+    toc: true
+    toc-depth: 3
+execute:
+  warning: false
+  message: false
+  freeze: auto
+---
+
+```{r}
+#| label: setup
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(here)
+  library(qs2)
+  library(brms)
+  library(ggdist)
+  library(patchwork)
+})
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+options(mc.cores = 4)
+
+source(here("R", "hilma", "hilma-io.R"))
+source(here("R", "hilma", "hilma-eforms-parse.R"))
+source(here("R", "hilma", "hilma-helpers.R"))
+source(here("R", "hilma", "hilma-tutki-aggregate.R"))
+
+models_dir <- here("data", "hilma", "models")
+dir.create(models_dir, showWarnings = FALSE, recursive = TRUE)
+
+tutki_aggregate()                                   # tekee tiivistelmät, jos puuttuvat
+sup     <- hd("tutki_agg_supplier")
+idx     <- hd("hilma_index")
+ef      <- ef_load()
+deflate <- make_deflator(hd("eurostat_hicp_fi"))
+stopifnot(nrow(sup) > 1000, all(c("year", "sektori", "supplier", "eur") %in% names(sup)))
+```
+
+```{r}
+#| label: hilma-ids
+
+# Kaikki Y-tunnukset, jotka ovat voittaneet Hilmassa ilmoitetun kilpailutuksen:
+#  1) eForms-jälki-ilmoitusten voittajat
+#  2) vanhempien ilmoitusten voittajat hakuindeksin JSON-kentästä. Rakenteen
+#     sijaan poimitaan kaikki Y-tunnuksen muotoiset merkkijonot, mikä toimii
+#     riippumatta JSONin sisäkkäisyydestä.
+yt_regex <- "\\b\\d{7}-\\d\\b"
+win_ef  <- build_awards(ef)$winner_company_id |> norm_ytunnus()
+win_old <- c(idx$winnerOrganisations, if ("lots" %in% names(idx)) idx$lots) |>
+  na.omit() |> str_extract_all(yt_regex) |> unlist()
+hilma_winners <- unique(na.omit(c(win_ef, win_old)))
+
+# Hankintayksiköt (julkiset toimijat): niille maksetut laskut ovat usein
+# sidosyksikkö- tai viranomaisten välisiä ostoja, joita ei kuulu kilpailuttaa.
+hilma_buyers <- unique(na.omit(c(norm_ytunnus(idx$organisationNationalRegistrationNumber),
+                                 buyer_info(ef)$buyer_company_id)))
+stopifnot(length(hilma_winners) > 5000, length(hilma_buyers) > 500)
+```
+
+```{r}
+#| label: data-prep
+
+this_year <- as.integer(format(Sys.Date(), "%Y"))
+d <- sup |>
+  filter(year < this_year) |>
+  mutate(eur_real = deflate(eur, year),
+         class = case_when(
+           is.na(supplier)               ~ "Ei Y-tunnusta (ulkomaiset, salaiset, henkilöt)",
+           supplier %in% hilma_buyers    ~ "Julkinen toimija",
+           supplier %in% hilma_winners   ~ "Voittanut Hilmassa",
+           TRUE                          ~ "Ei Hilmassa"),
+         class = factor(class, levels = c("Voittanut Hilmassa", "Ei Hilmassa",
+                                          "Julkinen toimija",
+                                          "Ei Y-tunnusta (ulkomaiset, salaiset, henkilöt)")))
+
+sectors <- d |> group_by(sektori) |> summarise(eur = sum(eur_real), .groups = "drop") |>
+  arrange(desc(eur))
+state_label <- sectors$sektori[1]                       # suurin sektori = valtio
+st <- d |> filter(sektori == state_label, year >= 2019)
+first_year <- min(st$year); last_year <- max(st$year)
+stopifnot(nrow(st) > 1000, all(!is.na(st$class)))
+```
+
+```{r}
+#| label: headline
+
+lastfull <- st |> filter(year == last_year)
+priv <- lastfull |> filter(class %in% c("Voittanut Hilmassa", "Ei Hilmassa"))
+share_out <- with(priv, sum(eur_real[class == "Ei Hilmassa"]) / sum(eur_real))
+ag_spread <- priv |> group_by(ylaorganisaatio) |>
+  summarise(total = sum(eur_real), s = sum(eur_real[class == "Ei Hilmassa"]) / total, .groups = "drop") |>
+  filter(total > 1e6)
+spread_ratio <- quantile(ag_spread$s, 0.9) / max(quantile(ag_spread$s, 0.1), 0.01)
+stopifnot(is.finite(share_out))
+```
+
+## Lyhyesti
+
+- Hilmasta näkee, mitä julkinen sektori **kilpailuttaa**. Valtion ostolaskuista näkee, mitä se **maksaa**. Nämä ovat eri asioita, ja niiden välinen ero kertoo, kuinka suuri osa rahasta kulkee julkisen kilpailutuksen ohi.
+- Yhdistin valtion `r num(sum(st$rows))` ostolaskun tiliöintiriviä vuosilta `r first_year`–`r last_year` Hilman voittajiin toimittajan Y-tunnuksella.
+- Viimeisenä täytenä vuotena valtion yksityisille yrityksille maksamista euroista **`r pct(share_out)`** meni toimittajille, jotka eivät ole voittaneet yhtään Hilmassa ilmoitettua kilpailutusta. Yläorganisaatioiden välillä osuus vaihtelee: korkeimman kymmenyksen osuus on noin `r dec(spread_ratio, 1)`-kertainen matalimpaan kymmenykseen verrattuna.
+- Ennustan osuuden ensi vuodelle ja lasken, kuinka paljon euroja on vastaskenaariossa, jossa jokainen virasto pääsisi parhaan neljänneksen tasolle.
+
+## Miksi yhdistää ilmoitukset ja laskut?
+
+Julkisesta rahankäytöstä keskustellaan yleensä joko hankintailmoitusten tai budjettien kautta. Ensimmäinen kertoo aikeista ja jälkimmäinen kokonaissummista. Kumpikaan ei kerro, **mihin yksittäinen euro lopulta päätyi ja kulkiko se kilpailutuksen kautta**.
+
+Valtiokonttorin ylläpitämä **Tutkihankintoja.fi** julkaisee valtion virastojen ja laitosten ostolaskut avoimena datana vuodesta 2016. Jokaisella rivillä on toimittajan Y-tunnus. Hilman jälki-ilmoituksissa on voittajan Y-tunnus. Kun nämä yhdistetään, jokaiselle laskutetulle eurolle voi kysyä: **onko tämä toimittaja koskaan voittanut julkista kilpailutusta?**
+
+::: {.callout-tip title="Sanasto"}
+- **Ostolasku**: toimittajan lähettämä lasku, jonka virasto on kirjannut kirjanpitoonsa. Yksi lasku voi jakautua usealle tiliöintiriville.
+- **Y-tunnus**: suomalaisen yrityksen tai yhteisön yksilöivä tunnus.
+- **Sidosyksikkö (in-house)**: julkisen toimijan omistama yhtiö, jolta saa ostaa ilman kilpailutusta. Valtiolla tällaisia ovat esimerkiksi Senaatti-kiinteistöt, Valtori ja Palkeet.
+- **Puitejärjestely**: kilpailutettu sopimus, jonka puitteissa ostetaan myöhemmin ilman uutta ilmoitusta. Esimerkiksi Hanselin puitejärjestelyt.
+:::
+
+## Aineisto ja luokittelu
+
+Tutkihankintoja kattaa valtion talousarviotalouden kirjanpitoyksiköt ja Hanselin vuodesta 2016. Mukana eivät ole suojelupoliisi, Rajavartiolaitos, Poliisihallitus eikä puolustusministeriön hallinnonala. Lisäksi aineistossa on osa kunnista ja hyvinvointialueista lyhyemmiltä jaksoilta. Tässä kirjoituksessa tarkastelen vain valtiota (`r state_label`), jonka aineisto on yhtenäinen koko jakson ajan.
+
+Jokainen laskutettu euro on luokiteltu toimittajan mukaan neljään ryhmään:
+
+1. **Voittanut Hilmassa**: toimittaja on voittanut ainakin yhden Hilmassa ilmoitetun kilpailutuksen vuosina 2018–2026 minkä tahansa hankintayksikön kanssa. Mukana ovat siis myös Hanselin puitejärjestelyjen toimittajat.
+2. **Ei Hilmassa**: suomalainen toimittaja, joka ei ole voittanut yhtään Hilmassa ilmoitettua kilpailutusta.
+3. **Julkinen toimija**: toimittaja, joka esiintyy Hilmassa hankintayksikkönä. Nämä ovat yleensä toisia viranomaisia tai sidosyksiköitä, joilta ostaminen ei edellytä kilpailutusta.
+4. **Ei Y-tunnusta**: ulkomaiset toimittajat, luottamukselliset toimittajat ja yksityishenkilöt.
+
+```{r}
+#| label: fig-classes
+#| fig-cap: "Valtion ostolaskujen eurot toimittajaryhmittäin vuosittain (reaalieuroina)."
+#| fig-height: 5
+
+by_year <- st |> group_by(year, class) |> summarise(eur = sum(eur_real), .groups = "drop") |>
+  group_by(year) |> mutate(share = eur / sum(eur)) |> ungroup()
+
+ggplot(by_year, aes(factor(year), eur, fill = class)) +
+  geom_col() +
+  scale_fill_manual(values = c(pal[["blue"]], pal[["red"]], pal[["green"]], "grey70"), name = NULL) +
+  scale_y_continuous(labels = lab_eur) +
+  guides(fill = guide_legend(ncol = 2)) +
+  labs(x = NULL, y = "Laskutettu (reaalieuroa)", title = "Mihin valtion laskutetut eurot menevät?")
+```
+
+**Kuvan lukuohje.** Jokainen pylväs on yksi vuosi, ja pylvään korkeus on valtion ostolaskujen yhteissumma. Värit jakavat summan toimittajaryhmiin. Punainen osa on rahaa yrityksille, jotka eivät ole voittaneet yhtään Hilmassa ilmoitettua kilpailutusta.
+
+```{r}
+#| label: tab-classes
+by_year |> filter(year == last_year) |>
+  transmute(Ryhmä = class, Eurot = eur(eur), Osuus = pct(share)) |>
+  knitr::kable(caption = paste("Valtion ostolaskut vuonna", last_year, "toimittajaryhmittäin."))
+```
+
+Kun tarkastellaan vain yksityisille suomalaisille yrityksille maksettuja euroja (ryhmät 1 ja 2), **`r pct(share_out)` meni toimittajille, joita ei löydy Hilman voittajista**. Ennen kuin tästä tehdään johtopäätöksiä, on tärkeää ymmärtää, mitä luku sisältää.
+
+### Mitä "Ei Hilmassa" pitää sisällään?
+
+Kaikki kilpailuttamaton raha ei ole lainvastaista. Ryhmään kuuluvat ainakin:
+
+- **kansallisen kynnysarvon alittavat hankinnat** (alle 60 000 euroa), joita ei tarvitse ilmoittaa Hilmassa
+- **sopimukset, jotka on kilpailutettu ennen vuotta 2018**, jolloin Hilman nykyinen aineisto alkaa
+- **lain sallimat suorahankinnat**, joista ei ole julkaistu ilmoitusta
+- **vuokrat, jäsenmaksut, sähkön siirto ja muut maksut**, joita ei kilpailuteta
+- toimittajat, joiden Y-tunnus on Hilmassa kirjoitettu väärin.
+
+Siksi tarkempi kysymys on: **kuinka suuri osa rahasta menee Hilman ulkopuolisille toimittajille, joille sama virasto maksaa samana vuonna yli kansallisen kynnysarvon?** Silloin hankinta ei todennäköisesti ole pieni.
+
+```{r}
+#| label: over-threshold
+
+pairs <- st |>
+  filter(class %in% c("Voittanut Hilmassa", "Ei Hilmassa")) |>
+  group_by(year, ylaorganisaatio, supplier, class) |>
+  summarise(eur = sum(eur), eur_real = sum(eur_real), .groups = "drop") |>
+  mutate(over60 = eur > 60000)
+
+thr_tab <- pairs |> filter(year == last_year) |>
+  group_by(class, over60) |>
+  summarise(pairs = n(), eur = sum(eur_real), .groups = "drop")
+over_out_eur  <- with(thr_tab, sum(eur[class == "Ei Hilmassa" & over60]))
+over_out_n    <- with(thr_tab, sum(pairs[class == "Ei Hilmassa" & over60]))
+under_out_eur <- with(thr_tab, sum(eur[class == "Ei Hilmassa" & !over60]))
+
+# Hankintakategoriat, joissa kynnyksen ylittäviä Hilman ulkopuolisia euroja on eniten
+cat_tab <- st |> filter(year == last_year, class == "Ei Hilmassa") |>
+  group_by(ylaorganisaatio, supplier) |> mutate(pair_eur = sum(eur)) |> ungroup() |>
+  filter(pair_eur > 60000) |>
+  group_by(hankintakategoria) |> summarise(eur = sum(eur_real), .groups = "drop") |>
+  mutate(share = eur / sum(eur)) |> arrange(desc(eur)) |> slice_head(n = 10)
+```
+
+Vuonna `r last_year` Hilman ulkopuolisia toimittajia, joille sama yläorganisaatio maksoi yli 60 000 euroa, oli `r num(over_out_n)`. Niille maksettiin yhteensä **`r eur(over_out_eur)`**. Alle kynnyksen jäävien Hilman ulkopuolisten toimittajasuhteiden summa oli `r eur(under_out_eur)`.
+
+```{r}
+#| label: tab-cat
+cat_tab |> transmute(Hankintakategoria = hankintakategoria, Eurot = eur(eur), Osuus = pct(share)) |>
+  knitr::kable(caption = "Kynnyksen ylittävät Hilman ulkopuoliset toimittajasuhteet hankintakategorioittain (10 suurinta).")
+```
+
+Taulukko kertoo, mistä tämä raha koostuu. Jos kärjessä ovat esimerkiksi vuokrat tai energia, suuri osa on hankintoja, joita ei kilpailuteta tavanomaisesti. Jos kärjessä ovat asiantuntija- ja IT-palvelut, kysymys on aidosti kiinnostava: ne ovat juuri niitä hankintoja, jotka laki edellyttää kilpailutettaviksi.
+
+## Virastojen väliset erot
+
+```{r}
+#| label: agency
+
+ag <- st |>
+  filter(class %in% c("Voittanut Hilmassa", "Ei Hilmassa")) |>
+  group_by(year, ylaorganisaatio) |>
+  summarise(total = sum(eur_real), out = sum(eur_real[class == "Ei Hilmassa"]),
+            n_sup = n_distinct(supplier), .groups = "drop") |>
+  mutate(share = out / total) |>
+  filter(total > 1e6, n_sup >= 20)                     # riittävän suuret yläorganisaatiot
+
+ag_last <- ag |> filter(year == last_year)
+q75 <- quantile(ag_last$share, 0.25)                   # paras neljännes = pienin osuus
+stopifnot(nrow(ag_last) >= 5)
+```
+
+```{r}
+#| label: fig-agency
+#| fig-cap: "Hilman ulkopuolisille toimittajille maksettujen eurojen osuus yläorganisaatioittain (pisteen koko = laskutuksen määrä)."
+#| fig-height: 7
+
+ggplot(ag_last, aes(share, fct_reorder(str_trunc(ylaorganisaatio, 50), share), size = total)) +
+  geom_vline(xintercept = share_out, linetype = 2, colour = pal[["red"]]) +
+  geom_point(colour = pal[["navy"]], alpha = 0.8) +
+  scale_x_continuous(labels = lab_pct) +
+  scale_size_area(labels = lab_eur, name = "Laskutus") +
+  labs(x = "Osuus euroista Hilman ulkopuolisille toimittajille", y = NULL,
+       title = paste("Yläorganisaatioiden erot vuonna", last_year))
+```
+
+**Kuvan lukuohje.** Jokainen piste on yksi yläorganisaatio (esimerkiksi ministeriö, jonka hallinnonalaan virastot kuuluvat). Vaaka-akseli kertoo, kuinka suuri osa sen yksityisille yrityksille maksamista euroista meni toimittajille, joita ei löydy Hilman voittajista. Pisteen koko kertoo, kuinka paljon organisaatio laskutettiin kaikkiaan. Punainen katkoviiva on koko valtion keskiarvo.
+
+```{r}
+#| label: tests
+
+# Muuttuuko virastojen osuus ajassa? Parittainen vertailu samoille organisaatioille
+paired <- ag |> filter(year %in% c(first_year, last_year)) |>
+  select(ylaorganisaatio, year, share) |>
+  pivot_wider(names_from = year, values_from = share, names_prefix = "y") |>
+  drop_na()
+has_paired <- nrow(paired) >= 6
+if (has_paired) {
+  wt_p <- wilcox.test(paired[[paste0("y", last_year)]], paired[[paste0("y", first_year)]],
+                      paired = TRUE, exact = FALSE)
+  diff_p <- paired[[paste0("y", last_year)]] - paired[[paste0("y", first_year)]]
+}
+# Ovatko virastojen erot suurempia kuin sattuma? Khiin neliö euroista ei käy
+# (eurot eivät ole lukumääriä), joten verrataan toimittajasuhteiden määriä.
+tab_ag <- st |> filter(year == last_year, class %in% c("Voittanut Hilmassa", "Ei Hilmassa"),
+                       ylaorganisaatio %in% ag_last$ylaorganisaatio) |>
+  distinct(ylaorganisaatio, supplier, class) |>
+  with(table(ylaorganisaatio, class == "Ei Hilmassa"))
+chi_ag <- suppressWarnings(chisq.test(tab_ag))
+v_ag <- cramer_v(tab_ag)
+```
+
+**Testien valinta.** Kysyn kahta asiaa. Ensinnäkin: ovatko organisaatioiden erot todellisia vai sattumaa? Eurosummia ei voi testata khiin neliö -testillä, koska ne eivät ole lukumääriä, joten testi tehdään toimittajasuhteiden määrillä. Toiseksi: onko osuus muuttunut ajassa? Siihen sopii **Wilcoxonin parittainen testi**, koska samoja organisaatioita verrataan itseensä kahtena vuonna, ja osuudet eivät ole kellokäyrällä.
+
+- Organisaatioiden väliset erot toimittajasuhteissa: χ² = `r dec(chi_ag$statistic, 1)`, p `r fi_p(chi_ag$p.value)`, Cramérin V = `r dec(v_ag, 2)`.
+`r if (has_paired) paste0("- Muutos vuodesta ", first_year, " vuoteen ", last_year, " samoissa ", nrow(paired), " organisaatiossa: mediaanimuutos ", dec(100 * median(diff_p), 1), " prosenttiyksikköä, Wilcoxonin testi p ", fi_p(wt_p$p.value), ".") else ""`
+
+## Bayesilainen malli ja ennuste
+
+Mallinnan jokaisen organisaation vuosittaista osuutta **beta-regressiolla**. Beta-jakauma sopii osuuksille, koska se pysyy aina nollan ja yhden välillä. Mallissa on yhteinen aikatrendi ja jokaiselle organisaatiolle oma taso satunnaisvaikutuksena. Malli kertoo, onko koko valtion osuus muuttumassa, ja ennustaa ensi vuoden osuuden jokaiselle organisaatiolle epävarmuuksineen.
+
+```{r}
+#| label: model
+
+md <- ag |>
+  mutate(share_b = (share * (n() - 1) + 0.5) / n(),        # siirretään irti 0:sta ja 1:stä
+         t = year - last_year,
+         w = log10(total))
+fit_share <- brm(
+  share_b ~ t + (1 + t | ylaorganisaatio),
+  family = Beta(),
+  data   = md,
+  prior  = c(prior(normal(0, 1.5), class = Intercept),
+             prior(normal(0, 0.3), class = b),
+             prior(exponential(1), class = sd),
+             prior(gamma(2, 0.1), class = phi)),
+  chains = 4, iter = 2000, seed = 2026, init = 0,
+  control = list(adapt_delta = 0.95),
+  file = file.path(models_dir, "p5_share"), file_refit = "on_change"
+)
+stopifnot(max(rhat(fit_share), na.rm = TRUE) < 1.05)
+
+post <- as_draws_df(fit_share) |> as_tibble()
+p_down <- mean(post$b_t < 0)
+
+nd_fc <- ag_last |> mutate(t = 1)
+ep_fc <- posterior_epred(fit_share, newdata = nd_fc, ndraws = 2000)
+# Koko valtion ennuste: organisaatioiden ennusteet painotettuna laskutuksella
+w <- nd_fc$total / sum(nd_fc$total)
+state_fc <- as.vector(ep_fc %*% w)
+qd_save(tibble(draw = seq_along(state_fc), share = state_fc, made = Sys.Date(),
+               target = last_year + 1),
+        file.path(hilma_dir, paste0("p5_forecast_", last_year + 1, ".qs2")))
+```
+
+Todennäköisyys sille, että Hilman ulkopuolisille toimittajille menevä osuus on **laskussa**, on `r pct(p_down, 0)`. Ennuste vuodelle `r last_year + 1`: koko valtion osuus (laskutuksella painotettuna, samat organisaatiot) on todennäköisimmin **`r pct(median(state_fc))`** (90 %:n väli `r ci(state_fc)`). Ennuste on tallennettu päivättynä myöhempää vertailua varten.
+
+## Vastaskenaariot
+
+```{r}
+#| label: cf
+
+# 1) Jokainen organisaatio pääsisi parhaan neljänneksen tasolle
+cf1 <- ag_last |> mutate(target = pmin(share, q75),
+                         moved = (share - target) * total)
+moved_eur <- sum(cf1$moved)
+
+# 2) Kynnyksen ylittävät Hilman ulkopuoliset ostot kilpailutettaisiin.
+#    KKV (Ijäs 2026): kaksi tarjoajaa yhden sijaan -> 8,4–15,3 % edullisempi.
+eff <- runif(4000, 0.084, 0.153)
+sav_moved <- moved_eur * eff
+sav_over  <- over_out_eur * eff
+```
+
+**Vastaskenaario 1: jokainen organisaatio parhaan neljänneksen tasolle.** Parhaassa neljänneksessä Hilman ulkopuolisille toimittajille menevä osuus on enintään `r pct(q75)`. Jos jokainen yläorganisaatio laskisi osuutensa tälle tasolle, kilpailutuksen piiriin siirtyisi noin **`r eur(moved_eur)`** vuodessa. Jos tämä raha saisi kilpailutuksessa edes toisen tarjoajan, Kilpailuviraston tutkimuksen hintavaikutuksella säästö olisi `r eur(median(sav_moved))` vuodessa (90 %:n väli `r ci(sav_moved, f = eur)`).
+
+**Vastaskenaario 2: kaikki kynnyksen ylittävät Hilman ulkopuoliset ostot kilpailutetaan.** Tämä on yläraja, koska osa niistä on aidosti kilpailuttamattomia maksuja (vuokrat, energia, jäsenmaksut) tai vanhoja sopimuksia. Samalla hintavaikutuksella säästö olisi enintään `r eur(median(sav_over))` vuodessa.
+
+Ensimmäinen vastaskenaario on realistinen, koska se vaatii vain, että organisaatiot toimisivat kuten parhaat jo nyt toimivat. Se kattaa `r pct(moved_eur / max(over_out_eur, 1), 0)` toisen vastaskenaarion ylärajasta. Todellinen kysymys on, mitä parhaat tekevät eri tavalla kuin muut.
+
+::: {.callout-note title="Faktalaatikko: Kuinka suuri hankintamarkkina on?"}
+Kilpailu- ja kuluttajaviraston tuoreen tutkimuksen (Ijäs 2026) mukaan Suomen julkiset hankinnat olivat vuonna 2024 noin **38,7 miljardia euroa eli 14,0 % bruttokansantuotteesta**. Yhden tarjouksen kilpailutusten osuus sopimusarvosta oli noin 13 % eli noin 1,95 miljardia euroa vuodessa, ja kun kilpailutukseen saatiin toinen tarjous, voittava tarjous oli tyypillisesti 8–15 % edullisempi.
+
+Tutkihankintoja kattaa näistä vain valtion talousarviotalouden. Kuntien ja hyvinvointialueiden ostolaskujen avaaminen on vielä kesken. Pirkanmaan ja Pohjois-Pohjanmaan hyvinvointialueet, Helsinki ja muutama kunta ovat mukana, mutta valtaosa kunnista ja hyvinvointialueista ei. Tämä kirjoitus näyttää, mitä avoin laskudata mahdollistaa. **Jos kaikki julkiset organisaatiot avaisivat ostolaskunsa samassa muodossa, sama analyysi kattaisi koko 38,7 miljardin euron markkinan.**
+
+Meta-analyysia ostolaskujen ja hankintailmoitusten yhdistämisestä en löytänyt. Tietääkseni tätä yhdistelmää ei ole aiemmin julkaistu Suomesta.
+:::
+
+## Rajoitukset
+
+- **Y-tunnus on ainoa yhteinen avain.** Jos toimittajan Y-tunnus puuttuu Hilman ilmoituksesta tai siinä on kirjoitusvirhe, toimittaja näyttää Hilman ulkopuoliselta, vaikka se olisi voittanut kilpailutuksen. Tämä nostaa "Ei Hilmassa" -osuutta.
+- **Konserni ja tytäryhtiöt.** Jos kilpailutuksen voitti emoyhtiö ja laskun lähetti tytäryhtiö, ne näkyvät eri toimittajina.
+- **Vanhat sopimukset.** Ennen syyskuuta 2018 kilpailutetut monivuotiset sopimukset eivät näy Hilman nykyisessä aineistossa.
+- **Kilpailutettu eri hankintayksikössä.** Luokittelu tarkastaa vain, onko toimittaja voittanut *jossain*. Toimittaja voi siis olla kilpailutettu toiselle virastolle ja silti myydä tälle virastolle ilman kilpailutusta. Tämä laskee "Ei Hilmassa" -osuutta.
+
+Virheet vaikuttavat eri suuntiin, joten kokonaistaso on epävarma. **Virastojen välinen vertailu ja muutos ajassa ovat luotettavampia kuin yksittäinen osuus**, koska samat virhelähteet koskevat kaikkia.
+
+## Miten tätä voi käyttää käytännössä?
+
+**Virastolle ja sisäiselle tarkastukselle:** lista toimittajista, joille organisaatio maksaa yli 60 000 euroa vuodessa ja joita ei löydy Hilmasta, on valmis tarkastusotos. Jokaiselle pitäisi löytyä joko kilpailutus, puitejärjestely, perusteltu suorahankinta tai syy, miksi kyse ei ole hankinnasta.
+
+**Valtiovarainministeriölle ja Valtiontalouden tarkastusvirastolle:** yhdistelmä on halpa vuosittainen mittari, jonka voi laskea automaattisesti avoimesta datasta.
+
+**Kunnille ja hyvinvointialueille:** tämä on paras peruste avata omat ostolaskut. Kun laskut ovat auki, sama analyysi tehdään ulkopuolelta ilmaiseksi.
+
+## Mitä tämä tarkoittaa yrityksellesi?
+
+- **Myynnin kohdentaminen.** Lista virastoista, jotka ostavat merkittäviä summia toimittajilta ilman kilpailutusta, kertoo, missä sopimuksia on päättymässä tai kilpailuttamatta. Tämä on myyntiputken lähde, jota kilpailijasi eivät todennäköisesti seuraa.
+- **Hankintojen markkina-analyysi.** Laskudata kertoo todelliset ostomäärät tuoteryhmittäin, mikä on parempi markkinakoon arvio kuin hankintailmoitusten arvioidut arvot.
+- **Compliance ja toimittajariski.** Yritys, jonka julkinen liikevaihto tulee pääosin kilpailuttamattomista ostoista, on riippuvainen siitä, ettei ostaja ala kilpailuttaa. Tämä on mitattava riski rahoittajalle ja yritysostajalle.
+- **Yrityksen omat ostot.** Sama analyysi toimii yrityksen sisällä: kuinka suuri osa ostolaskuista menee toimittajille, joiden kanssa ei ole kilpailutettua sopimusta? Tämä on tyypillinen säästökohde, joka löytyy kirjanpidosta muutamassa päivässä.
+- **Pankit ja rahoittajat.** Yrityksen julkisen liikevaihdon jakaminen kilpailutettuun ja kilpailuttamattomaan kertoo, kuinka kestävä sen kassavirta on.
+
+Rakennan tällaisia yhdistelmiä avoimesta ja organisaation omasta datasta. **[Varaa maksuton 30 minuutin keskustelu](https://www.kristianvepsalainen.com)**, niin katsotaan, mitä sinun laskusi kertovat.
+
+---
+
+### Lähteet
+
+**Data**
+
+- Hilma (hankintailmoitukset.fi), avoin rajapinta (hakuindeksi ja eForms-ilmoitukset).
+- Tutkihankintoja.fi-palvelun data (valtion ja kuntien ostolaskut), Valtiokonttori. Avoindata.fi, CC BY 4.0.
+- Eurostat: HICP (`prc_hicp_aind`).
+
+**Tutkimus**
+
+- Ijäs, O. (2026). *Are We Paying Too Much? The Cost of Low Competition in Public Procurement*. Kilpailu- ja kuluttajavirasto, Working Papers 1/2026.
+
+*Koodi: R (tidyverse, brms, ggdist). Kaikki analyysit ovat toistettavissa avoimella datalla.*

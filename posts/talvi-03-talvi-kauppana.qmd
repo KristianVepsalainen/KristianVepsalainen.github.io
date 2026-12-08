@@ -1,0 +1,598 @@
+---
+title: "Talvi, osa 3: Talvi kauppana: renkaat, toppatakit ja aurat"
+subtitle: "Tuoko aikainen lumi kauppaan lisää rahaa vai vain siirtää ostoksia? Kaupan kuukausimyynti 30 vuoden ajalta, ensilumen päivä ja talvikunnossapidon laskut"
+date: "2026-12-08"
+author: "Kristian Vepsäläinen"
+categories: [talvi, avoin data, kauppa, bayesilaiset menetelmät, vastaskenaariot]
+lang: fi
+draft: true
+freeze: auto
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Näytä koodi"
+    fig-width: 9
+    fig-height: 6
+---
+
+```{r}
+#| label: setup
+#| include: false
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+  library(knitr)
+  library(lubridate)
+  library(qs2)
+  library(here)
+})
+source(here("R", "talvi", "talvi-helpers.R"))
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+
+LUMI_N   <- 151L
+VERTAILU <- 2022:2024              # kuukausiprofiilin vertailuvuodet
+POIS     <- 2020L                  # koronasyksy jätetään malleista pois
+UUDISTUS <- 2020L                  # tieliikennelaki: keliperusteinen talvirengasvelvoite 6/2020
+theme_set(theme_minimal(base_size = 12) +
+            theme(panel.grid.minor = element_blank(), plot.title.position = "plot"))
+fmt  <- function(x, d = 0) formatC(x, format = "f", digits = d, big.mark = " ", decimal.mark = ",")
+pros <- function(b) 100 * (exp(b) - 1)
+p_txt <- function(p) if (p < 0.001) "alle 0,001" else fmt(p, 3)
+```
+
+```{r}
+#| label: data
+#| include: false
+klv    <- qd_read(here("data", "talvi", "klv_kuukausi.qs2"))
+vaesto <- qd_read(here("data", "talvi", "maakunta_vaesto.qs2"))
+kausi  <- qd_read(here("data", "talvi", "talvi_kausi.qs2"))
+yrtt   <- if (file.exists(here("data", "talvi", "yrtt_liikevaihto.qs2")))
+            qd_read(here("data", "talvi", "yrtt_liikevaihto.qs2")) else NULL
+tutki_kat <- if (file.exists(here("data", "talvi", "tutki_kategoriat_kk.qs2")))
+               qd_read(here("data", "talvi", "tutki_kategoriat_kk.qs2")) else NULL
+stopifnot(all(c("koodi", "toimiala", "tieto", "pvm", "arvo") %in% names(klv)),
+          nrow(vaesto) == 19L, abs(sum(vaesto$osuus) - 1) < 1e-6)
+
+# --- Kaupan sarjat: liikevaihdon alkuperäinen indeksi. Kullekin toimialalle
+# valitaan tarkin saatavilla oleva koodi.
+SARJAT <- tribble(
+  ~sarja,                          ~koodit,                       ~ryhma,
+  "Renkaat ja autotarvikkeet",     c("4532", "45320", "453"),     "auto",
+  "Autojen huolto ja korjaus",     c("4520", "45200", "452"),     "auto",
+  "Vaatteet",                      c("4771", "47710"),            "talvivarusteet",
+  "Jalkineet",                     c("4772", "47720"),            "talvivarusteet",
+  "Urheiluvälineet",               c("4764", "47640"),            "talvivarusteet",
+  "Rautakauppa",                   c("4752", "47520"),            "talvivarusteet",
+  "Päivittäistavarat (vertailu)",  c("4711", "47111", "47110"),   "vertailu",
+  "Autokauppa ja -korjaus",        c("45"),                       "auto",
+  "Vähittäiskauppa yhteensä",      c("47"),                       "laaja",
+  "Koko kauppa",                   c("G"),                        "laaja"
+)
+indeksi_tieto <- klv |> filter(grepl("^Liikevaih", tieto, ignore.case = TRUE), grepl("alkuper", tieto, ignore.case = TRUE)) |>
+  distinct(tieto) |> pull(tieto)
+stopifnot(length(indeksi_tieto) >= 1)
+indeksi_tieto <- indeksi_tieto[1]
+
+kauppa <- SARJAT |>
+  rowwise() |>
+  mutate(koodi = { k <- intersect(koodit, unique(klv$koodi)); if (length(k)) k[1] else NA_character_ }) |>
+  ungroup() |>
+  filter(!is.na(koodi)) |>
+  select(sarja, ryhma, koodi) |>
+  inner_join(klv |> filter(tieto == indeksi_tieto) |> select(koodi, pvm, arvo), by = "koodi") |>
+  filter(!is.na(arvo))
+puuttuvat_sarjat <- setdiff(SARJAT$sarja, unique(kauppa$sarja))
+stopifnot(nrow(kauppa) > 0, !anyDuplicated(kauppa[c("sarja", "pvm")]))
+# Pääsarja: tarkin saatavilla oleva autoalan sarja
+PAA_SARJA <- intersect(c("Renkaat ja autotarvikkeet", "Autojen huolto ja korjaus", "Autokauppa ja -korjaus"),
+                       unique(kauppa$sarja))[1]
+if (is.na(PAA_SARJA)) stop("Yhtään autoalan sarjaa (4532, 4520 tai 45) ei löytynyt kaupan aineistosta.")
+paa_txt <- tolower(PAA_SARJA)
+ON_VERTAILU <- any(kauppa$ryhma == "vertailu")
+ON_TARKAT <- any(kauppa$ryhma == "talvivarusteet")
+VARIT <- c(auto = "#2171b5", talvivarusteet = "#d6604d", laaja = "#6a51a3", vertailu = "grey40")
+
+# --- Sää koko maan tasolla, väestöpainotettuna --------------------------------
+# Ensilumi: syksyn ensimmäinen päivä 1.9. alkaen, jona maassa on vähintään
+# 1 cm lunta. Ilmaistaan päivinä lokakuun alusta (negatiivinen = syyskuussa).
+paiva <- lue_paiva("fmi")
+ensi_as <- paiva |>
+  filter(month(pvm) %in% c(9L, 10L, 11L, 12L, 1L)) |>
+  mutate(kausi_alku = talvikausi_alku(pvm)) |>
+  group_by(alue, asema_id, kausi_alku) |>
+  summarise(kattavuus = sum(!is.na(lumi_cm)) / n_distinct(pvm),
+            n_paivia = n_distinct(pvm),
+            eka = suppressWarnings(min(pvm[!is.na(lumi_cm) & lumi_cm >= 1])),
+            lumi_marras = sum(month(pvm) == 11L & lumi_cm >= 1, na.rm = TRUE),
+            .groups = "drop") |>
+  filter(n_paivia >= 140, kattavuus >= KATTAVUUS_RAJA) |>
+  mutate(ensilumi = as.numeric(eka - as.Date(sprintf("%d-10-01", kausi_alku))),
+         ensilumi = if_else(is.finite(ensilumi), ensilumi, NA_real_),
+         alue_id = alue)
+rm(paiva); invisible(gc())
+
+kausi_fi <- kausi |> filter(lahde == "fmi") |> mutate(alue_id = alue)
+alue_mittari <- function(d, mittari) alue_sarja(d, mittari) |> rename(!!mittari := y) |> select(-n_asemat)
+alue_saa <- alue_mittari(ensi_as, "ensilumi") |>
+  full_join(alue_mittari(ensi_as, "lumi_marras"), by = c("alue_id", "kausi_alku")) |>
+  full_join(alue_mittari(kausi_fi, "lumipaivat"), by = c("alue_id", "kausi_alku")) |>
+  full_join(alue_mittari(kausi_fi, "fdd"), by = c("alue_id", "kausi_alku")) |>
+  full_join(alue_mittari(kausi_fi, "tmean_djf"), by = c("alue_id", "kausi_alku"))
+
+kansallinen <- alue_saa |>
+  inner_join(vaesto |> select(alue_id = alue, osuus), by = "alue_id") |>
+  group_by(kausi_alku) |>
+  summarise(across(c(ensilumi, lumi_marras, lumipaivat, fdd, tmean_djf),
+                   \(x) if (sum(osuus[!is.na(x)]) >= 0.9) sum(x * osuus, na.rm = TRUE) / sum(osuus[!is.na(x)]) else NA_real_),
+            .groups = "drop") |>
+  filter(kausi_alku >= 1961)
+stopifnot(nrow(kansallinen) >= 50, sum(!is.na(kansallinen$ensilumi)) >= 40)
+```
+
+Joka syksy toistuu sama näytelmä. Ensimmäinen lumi sataa, ja rengasliikkeiden jonot venyvät kortteleiden mittaisiksi. Uutisissa haastatellaan rengasasentajaa, joka kertoo, että puhelin soi taukoamatta. Muutamaa viikkoa myöhemmin kauppojen ikkunoissa on toppatakkeja ja lumilapioita.
+
+Talvi on siis kaupalle bisnes. Mutta onko aikainen talvi parempi bisnes kuin myöhäinen? Renkaat on vaihdettava joka tapauksessa. Jos ensilumi sataa lokakuussa, renkaat vaihdetaan lokakuussa, ja jos se sataa marraskuussa, ne vaihdetaan marraskuussa. Silloin talvi ei tuo kauppaan lisää rahaa, vaan ainoastaan **siirtää** ostoksia ajassa. Kysymys on tärkeä kaikille, jotka mitoittavat varastoja, henkilöstöä ja kassavirtaa sään mukaan.
+
+Tässä kirjoituksessa selvitetään:
+
+1. miten talvi näkyy eri kaupan alojen kuukausimyynnissä,
+2. siirtääkö aikainen ensilumi myyntiä aikaisemmaksi, ja tuoko se lisämyyntiä,
+3. muuttiko vuoden 2020 tieliikennelain uudistus, jossa talvirenkaiden käyttövelvoite muuttui kalenterista keliin sidotuksi, sitä, miten herkästi rengaskauppa reagoi säähän,
+4. mitä talvi maksaa valtiolle ja kaupungeille lumitöinä.
+
+# Aineisto
+
+```{r}
+#| label: aineisto
+aineisto <- kauppa |>
+  group_by(sarja, koodi) |>
+  summarise(alku = min(pvm), loppu = max(pvm), kuukausia = n(), .groups = "drop") |>
+  mutate(jakso = paste(format(alku, "%m/%Y"), "–", format(loppu, "%m/%Y"))) |>
+  select(sarja, `TOL-koodi` = koodi, jakso, kuukausia)
+kable(aineisto, align = "llrr", caption = "Kaupan sarjat: Tilastokeskuksen kaupan liikevaihtokuvaaja, liikevaihdon alkuperäinen indeksi.")
+```
+
+**Kaupan myynti.** Tilastokeskuksen kaupan liikevaihtokuvaaja kertoo kuukausittain, miten kaupan alan yritysten myynti kehittyy. Se perustuu yritysten arvonlisäveroilmoituksiin, joten se kattaa käytännössä koko kaupan. Luku on **indeksi**: se kertoo myynnin suhteessa perusvuoteen 2021, ei euroja. Käytän alkuperäistä indeksiä, josta kausivaihtelua ei ole poistettu, koska juuri kausivaihtelu on tässä kiinnostavaa. Pääsarja on `r paa_txt`.`r if (PAA_SARJA == "Autokauppa ja -korjaus") " Siihen kuuluvat sekä autojen ja renkaiden myynti että korjaamot ja rengasvaihdot. Uusien autojen myynti painottuu alkuvuoteen, mutta se ei juuri vaihtele loka- ja marraskuun välillä, joten syksyn renkaanvaihto erottuu siitä hyvin." else ""` Laajempina sarjoina mukana ovat koko vähittäiskauppa ja koko kauppa: niihin talvi vaikuttaa vain pieneltä osin, joten niiden pitäisi reagoida ensilumeen selvästi heikommin kuin autoalan.`r if (ON_VERTAILU) " Vertailuryhmänä on päivittäistavarakauppa: ruokaa ostetaan säästä riippumatta, joten jos ensilumi näyttäisi vaikuttavan myös ruokakaupan myyntiin, syy olisi jossain muualla kuin lumessa." else ""`
+
+**Sää.** Sää lasketaan sarjan ensimmäisen osan Ilmatieteen laitoksen asema-aineistosta. Koska kauppa on koko maan lukuja, sääkin lasketaan koko maalle: jokaisen maakunnan tyypillisen sääaseman arvo painotetaan maakunnan asukasluvulla (Tilastokeskuksen Paavo-aineisto). Näin Uudenmaan ensilumi painaa enemmän kuin Lapin, koska Uudellamaalla asuu enemmän renkaanvaihtajia. Tärkein mittari on **ensilumen päivä**: syksyn ensimmäinen päivä, jona maassa on vähintään senttimetri lunta.
+
+```{r}
+#| label: fig-ensilumi
+#| fig-height: 4.5
+#| fig-cap: "Väestöpainotettu ensilumen päivä Suomessa talvittain. Viiva on suora trendi."
+ggplot(kansallinen |> filter(!is.na(ensilumi)), aes(kausi_alku, ensilumi)) +
+  geom_hline(yintercept = c(0, 31, 61), colour = "grey85") +
+  geom_point(colour = "#2171b5") +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, colour = "black", linewidth = 0.8) +
+  scale_y_continuous(breaks = c(0, 31, 61), labels = c("1.10.", "1.11.", "1.12.")) +
+  labs(x = "Syksy", y = "Ensilumen päivä",
+       title = "Milloin suomalainen näkee ensilumen?",
+       subtitle = "Asukasluvulla painotettu keskiarvo 19 maakunnan tyypillisistä sääasemista")
+
+ensi_trendi <- bayes_lm(cbind(vakio = 1, t = (kansallinen$kausi_alku[!is.na(kansallinen$ensilumi)] - 1990) / 10),
+                        kansallinen$ensilumi[!is.na(kansallinen$ensilumi)])
+et <- quantile(ensi_trendi$b[, "t"], c(0.05, 0.5, 0.95))
+```
+
+**Miten kuvaa luetaan?** Jokainen piste on yksi syksy. Pystyakselilla on päivä, jona keskimääräinen suomalainen näki ensimmäisen kerran lunta maassa: alhaalla lokakuun alku, ylempänä marraskuun ja joulukuun alku. Musta viiva näyttää pitkän aikavälin suunnan. Ensilumi on siirtynyt mallin mukaan `r fmt(et[2], 1)` päivää myöhemmäksi vuosikymmenessä (90 %:n väli `r fmt(et[1], 1)` ... `r fmt(et[3], 1)` päivää). Pisteiden hajonta ympäri viivaa on kuitenkin paljon suurempi kuin viivan nousu: yksittäisen syksyn ensilumi voi osua lokakuun alusta joulukuulle. Juuri tämä sattumanvaraisuus tekee ensilumesta hyvän luonnollisen kokeen.
+
+# Miltä talvi näyttää kassassa?
+
+```{r}
+#| label: fig-profiili
+#| fig-height: 6
+#| fig-cap: "Kaupan alojen kuukausimyynti suhteessa saman vuoden keskimääräiseen kuukauteen (100), vuodet 2022–2024."
+profiili <- kauppa |>
+  filter(year(pvm) %in% VERTAILU) |>
+  group_by(sarja, v = year(pvm)) |>
+  filter(n() == 12L) |>
+  mutate(ind = 100 * arvo / mean(arvo)) |>
+  group_by(sarja, ryhma, kk = month(pvm)) |>
+  summarise(ind = mean(ind), .groups = "drop")
+
+ggplot(profiili, aes(kk, ind, colour = ryhma)) +
+  geom_hline(yintercept = 100, colour = "grey60") +
+  annotate("rect", xmin = 9.5, xmax = 11.5, ymin = -Inf, ymax = Inf, fill = "#deebf7", alpha = 0.6) +
+  geom_line(linewidth = 1) + geom_point(size = 1.2) +
+  facet_wrap(~ sarja, ncol = 4) +
+  scale_x_continuous(breaks = 1:12, labels = c("tam", "hel", "maa", "huh", "tou", "kes", "hei", "elo", "syy", "lok", "mar", "jou")) +
+  scale_colour_manual(values = VARIT, name = NULL) +
+  labs(x = NULL, y = "Kuukausi suhteessa keskimääräiseen (100)",
+       title = "Talvi kassassa: missä kuussa myydään?", subtitle = "Sininen varjostus: loka- ja marraskuu") +
+  theme(axis.text.x = element_text(size = 7), legend.position = "top")
+
+rengas_huiput <- profiili |> filter(sarja == PAA_SARJA) |> slice_max(ind, n = 2)
+KK_NIMI <- c("tammikuu", "helmikuu", "maaliskuu", "huhtikuu", "toukokuu", "kesäkuu", "heinäkuu",
+             "elokuu", "syyskuu", "lokakuu", "marraskuu", "joulukuu")
+```
+
+**Miten kuvaa luetaan?** Jokainen pieni kuva on yksi kaupan ala. Viiva näyttää, kuinka vilkas kukin kuukausi on verrattuna saman vuoden keskimääräiseen kuukauteen. Kun viiva on 100:n yläpuolella, kuukausi on keskimääräistä vilkkaampi.
+
+Autoalalla (`r paa_txt`) vilkkaimmat kuukaudet ovat `r paste(KK_NIMI[rengas_huiput$kk], collapse = " ja ")` (indeksi `r fmt(max(rengas_huiput$ind))`). Lokakuu on marraskuuta vilkkaampi, mikä sopii yhteen syksyn renkaanvaihdon kanssa. Vähittäiskaupan korkein kuukausi on joulukuu, mutta siinä näkyy joulukauppa paljon enemmän kuin talvi.
+
+# Siirtääkö ensilumi myyntiä vai lisääkö se sitä?
+
+```{r}
+#| label: syysmuuttujat
+# Kaksi mittaria jokaiselle syksylle s ja kaupan alalle:
+#  lokakuun osuus = log(lokakuu / marraskuu)       -> ajoitus
+#  syysmyynti     = log((loka + marras + joulu) / (kesä + heinä + elo))  -> määrä
+# Suhde saman vuoden kesään poistaa yleisen suhdanteen, hintatason ja
+# toimialan kasvun vaikutuksen.
+syys <- kauppa |>
+  mutate(v = year(pvm), kk = month(pvm)) |>
+  filter(kk %in% c(6:8, 10:12)) |>
+  group_by(sarja, ryhma, v) |>
+  filter(n() == 6L) |>
+  summarise(lokakuu = arvo[kk == 10], marraskuu = arvo[kk == 11],
+            syksy = sum(arvo[kk %in% 10:12]), kesa = sum(arvo[kk %in% 6:8]), .groups = "drop") |>
+  transmute(sarja, ryhma, kausi_alku = v,
+            ajoitus = log(lokakuu / marraskuu),
+            maara = log(syksy / kesa)) |>
+  inner_join(kansallinen |> select(kausi_alku, ensilumi, lumi_marras), by = "kausi_alku") |>
+  filter(!is.na(ensilumi), kausi_alku != POIS) |>
+  mutate(t = (kausi_alku - 2010) / 10,
+         aikaisuus10 = -ensilumi / 10)        # +1 = ensilumi 10 päivää aiemmin
+stopifnot(nrow(syys) > 0, !anyNA(syys$ajoitus), !anyNA(syys$maara))
+
+mallit <- syys |>
+  pivot_longer(c(ajoitus, maara), names_to = "mittari", values_to = "y") |>
+  group_by(sarja, ryhma, mittari) |>
+  filter(n() >= 12) |>
+  group_modify(\(d, k) {
+    if (nrow(d) == 0L) return(tibble())
+    f <- bayes_lm(cbind(vakio = 1, t = d$t, aikaisuus10 = d$aikaisuus10), d$y)
+    b <- f$b[, "aikaisuus10"]
+    tibble(n = nrow(d), vuodet = paste(range(d$kausi_alku), collapse = "–"),
+           med = median(pros(b)), q05 = quantile(pros(b), 0.05), q95 = quantile(pros(b), 0.95),
+           p_pos = mean(b > 0), p = unname(f$p_arvo["aikaisuus10"]), draws = list(b))
+  }) |>
+  group_by(mittari) |>
+  mutate(p_holm = p.adjust(p, "holm")) |>
+  ungroup()
+
+m_rengas_aj <- mallit |> filter(sarja == PAA_SARJA, mittari == "ajoitus")
+m_rengas_ma <- mallit |> filter(sarja == PAA_SARJA, mittari == "maara")
+m_ruoka_aj  <- mallit |> filter(grepl("^Päivittäistavarat", sarja), mittari == "ajoitus")
+stopifnot(nrow(m_rengas_aj) == 1L, nrow(m_rengas_ma) == 1L)
+```
+
+Kysymykseen vastataan kahdella mittarilla. Molemmat lasketaan jokaiselle syksylle ja jokaiselle kaupan alalle.
+
+- **Ajoitus**: kuinka paljon lokakuussa myydään suhteessa marraskuuhun. Jos aikainen ensilumi siirtää ostoksia aikaisemmaksi, lokakuun myynti kasvaa marraskuuhun nähden.
+- **Määrä**: koko loka–joulukuun myynti suhteessa saman vuoden kesäkuukausiin. Jos aikainen talvi tuo kauppaan *lisää* rahaa, syksyn myynti kasvaa kesään nähden. Jos talvi vain siirtää ostoksia, tämä luku ei muutu.
+
+Vertaaminen saman vuoden kesään on tärkeää. Kaupan myynti kasvaa vuosi vuodelta inflaation ja talouden kasvun vuoksi, ja lamavuosina se supistuu. Nämä vaikuttavat sekä kesään että syksyyn, joten ne kumoutuvat, kun syksyä verrataan kesään.
+
+Molemmille mittareille sovitetaan bayesilainen malli, jossa mittaria selitetään ensilumen ajankohdalla ja pitkän aikavälin suuntauksella. Koronasyksy 2020 on jätetty pois.
+
+```{r}
+#| label: fig-rengas
+#| fig-height: 5
+#| fig-cap: "Autoalan lokakuun myynti suhteessa marraskuuhun ja ensilumen päivä. Jokainen piste on yksi syksy."
+syys |>
+  filter(sarja == PAA_SARJA) |>
+  ggplot(aes(ensilumi, 100 * exp(ajoitus))) +
+  geom_hline(yintercept = 100, colour = "grey60") +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", linewidth = 0.8) +
+  geom_text(aes(label = kausi_alku, colour = kausi_alku >= UUDISTUS), size = 3) +
+  scale_colour_manual(values = c(`FALSE` = "#2171b5", `TRUE` = "#d6604d"),
+                      labels = c("ennen lakimuutosta", "vuodesta 2020"), name = NULL) +
+  scale_x_continuous(breaks = c(0, 15, 31, 46, 61), labels = c("1.10.", "15.10.", "1.11.", "15.11.", "1.12.")) +
+  labs(x = "Ensilumen päivä (väestöpainotettu)", y = "Lokakuun myynti, % marraskuun myynnistä",
+       title = "Ostetaanko lokakuussa enemmän, kun lumi tulee aikaisin?") +
+  theme(legend.position = "top")
+```
+
+**Miten kuvaa luetaan?** Jokainen vuosiluku on yksi syksy. Vaaka-akselilla on päivä, jona ensilumi satoi: vasemmalla aikaiset ja oikealla myöhäiset syksyt. Pystyakselilla on autoalan lokakuun myynti prosentteina marraskuun myynnistä. Jos luku on 100, loka- ja marraskuussa myytiin yhtä paljon. Viiva näyttää suunnan: jos se laskee oikealle, myöhäinen lumi siirtää myynnin marraskuulle.
+
+```{r}
+#| label: fig-mallit
+#| fig-height: 6
+#| fig-cap: "Ensilumen tulo kymmenen päivää tavallista aikaisemmin: vaikutus lokakuun myyntiin suhteessa marraskuuhun (ajoitus) ja syksyn kokonaismyyntiin suhteessa kesään (määrä). Piste on mediaani ja viiva 90 %:n uskottavuusväli."
+mallit |>
+  mutate(mittari = recode(mittari, ajoitus = "Ajoitus: lokakuu vs. marraskuu",
+                          maara = "Määrä: loka–joulukuu vs. kesä")) |>
+  ggplot(aes(y = reorder(sarja, med), colour = ryhma)) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_linerange(aes(xmin = q05, xmax = q95), linewidth = 1) +
+  geom_point(aes(x = med), size = 2) +
+  facet_wrap(~ mittari, scales = "free_x") +
+  scale_colour_manual(values = VARIT, name = NULL) +
+  labs(x = "Muutos (%), kun ensilumi tulee 10 päivää aiemmin", y = NULL,
+       title = "Siirtääkö aikainen talvi ostoksia vai lisääkö se niitä?") +
+  theme(legend.position = "top")
+```
+
+```{r}
+#| label: mallitaulu
+kable(mallit |>
+        mutate(mittari = recode(mittari, ajoitus = "ajoitus", maara = "määrä")) |>
+        arrange(mittari, desc(med)) |>
+        transmute(mittari, `kaupan ala` = sarja, syksyjä = n, vuodet,
+                  `vaikutus % (90 % väli)` = paste0(fmt(med, 1), " (", fmt(q05, 1), " … ", fmt(q95, 1), ")"),
+                  `P(> 0)` = paste0(fmt(100 * p_pos), " %"),
+                  `p (Holm)` = map_chr(p_holm, p_txt)),
+      align = "llrlrrr",
+      caption = "Ensilumi 10 päivää aiemmin: vaikutus myyntiin. P(> 0) on todennäköisyys sille, että vaikutus on myönteinen. p (Holm) on klassisen t-testin p-arvo monitestauskorjattuna saman mittarin sisällä.")
+```
+
+**Testien valinta.** Jokaiselle kaupan alalle ja mittarille lasketaan sekä bayesilainen todennäköisyys sille, että vaikutus on myönteinen, että klassinen p-arvo. Tällä mallilla ne ovat saman asian kaksi esitystapaa. Koska kaupan aloja on useita, osa niistä näyttäisi merkitsevältä pelkästä sattumasta, ja siksi p-arvot on korjattu Holmin menetelmällä.`r if (ON_VERTAILU) " Päivittäistavarakauppa on mukana vertailuryhmänä: sen pitäisi pysyä nollan tuntumassa." else " Laajojen sarjojen (koko vähittäiskauppa ja koko kauppa) pitäisi reagoida selvästi heikommin kuin autoalan."`
+
+**Tulos.** Kun ensilumi tulee kymmenen päivää tavallista aikaisemmin, autoalan (`r paa_txt`) lokakuun myynti kasvaa marraskuuhun nähden `r fmt(m_rengas_aj$med, 1)` % (90 %:n väli `r fmt(m_rengas_aj$q05, 1)` ... `r fmt(m_rengas_aj$q95, 1)` %, p = `r p_txt(m_rengas_aj$p_holm)`). Syksyn kokonaismyynti suhteessa kesään muuttuu `r fmt(m_rengas_ma$med, 1)` % (`r fmt(m_rengas_ma$q05, 1)` ... `r fmt(m_rengas_ma$q95, 1)` %). `r if (nrow(m_ruoka_aj)) paste0("Vertailuryhmän eli päivittäistavarakaupan ajoitusvaikutus on ", fmt(m_ruoka_aj$med, 1), " % (", fmt(m_ruoka_aj$q05, 1), " … ", fmt(m_ruoka_aj$q95, 1), " %).") else ""`
+
+Tulos on paljon laimeampi kuin syksyn rengasjonot antavat odottaa. Ajoitusvaikutus on oikeansuuntainen: todennäköisyys sille, että aikainen ensilumi siirtää autoalan myyntiä lokakuulle, on `r fmt(100 * m_rengas_aj$p_pos)` %. Vaikutus on kuitenkin pieni, ja epävarmuusväli ulottuu nollan molemmin puolin. Klassisen testin mukaan se ei eroa tilastollisesti merkitsevästi nollasta. Syksyn kokonaismyynnissä aikainen talvi näyttää ennemmin vähentävän kuin lisäävän autoalan myyntiä (todennäköisyys vähenemiselle `r fmt(100 * (1 - m_rengas_ma$p_pos))` %), mutta tämäkään ero ei ole merkitsevä. Laajat sarjat eli koko vähittäiskauppa ja koko kauppa pysyvät nollan tuntumassa, kuten pitääkin.
+
+Miksi rengasjonot eivät näy tilastossa? Syitä on kolme.
+
+1. **Renkaat ovat pieni osa autoalaa.** Toimialaan kuuluvat myös uusien ja käytettyjen autojen kauppa sekä korjaamot. Vaikka rengasliikkeiden lokakuu vaihtelisi sään mukaan paljonkin, koko toimialan luvussa vaihtelu laimenee.
+2. **Kuukausi on karkea mittari.** Ensilumi siirtää renkaanvaihtoa usein vain viikolla tai kahdella. Jos lumi sataa lokakuun lopussa, osa vaihdoista siirtyy marraskuun alkuun ja osa ehtii vielä lokakuulle. Kuukausisummassa tällainen siirtymä näkyy vain osittain.
+3. **Koko maan keskiarvo sekoittaa alueet.** Lapissa renkaat vaihdetaan aina aikaisin ja Uudellamaalla myöhään. Väestöpainotettu ensilumi kuvaa keskimääräistä suomalaista, ei yksittäistä rengasliikettä.
+
+Tulos ei siis kerro, ettei sää vaikuttaisi rengaskauppaan. Se kertoo, että **koko toimialan kuukausiluvuista säävaikutusta ei pysty erottamaan**. Tämä on hyödyllinen tieto sekä päättäjälle että yritykselle: kun toimialan tilastossa ei näy säävaikutusta, se ei todista, että yksittäinen yritys olisi sääriskiltä suojassa. Säävaikutuksen näkee vasta tarkemmasta datasta, esimerkiksi yrityksen omasta päiväkohtaisesta myynnistä.
+
+::: {.callout-note}
+## Faktalaatikko: siirtyykö sään menettämä myynti myöhemmäksi?
+
+Yhdysvaltain keskuspankin San Franciscon aluepankin ekonomisti Brigitte Roth Tran tutki vuonna 2023 Management Science -lehdessä, miten sää vaikuttaa ison vaate- ja urheiluvälinemerkin myymäläkohtaiseen päivämyyntiin. Hänen mukaansa sään vaikutukset myyntiin ovat merkittäviä ja pysyviä, ja ne kumoutuvat vain osittain, kun myyntiä siirtyy sisämyymälöiden ja ulkomyymälöiden välillä, verkkokauppaan tai myöhempään ajankohtaan. Lisäksi myynnin herkkyys sateelle, lumelle ja kylmälle pienenee alueilla, joilla tällainen sää on tavallista. Ihmiset sopeutuvat säähän, johon ovat tottuneet.
+
+Tämän kirjoituksen asetelma testaa samaa kysymystä koko maan tasolla: kumoutuuko ensilumen ajoitusvaikutus loka–joulukuun kokonaismyynnissä vai jääkö jotain pysyvästi saamatta tai saaduksi?
+
+*Lähde: Roth Tran, B. (2023). Sellin' in the Rain: Weather, Climate, and Retail Sales. Management Science 69(12), 7423–7447.*
+:::
+
+# Muuttiko tieliikennelaki rengaskauppaa?
+
+```{r}
+#| label: lakimuutos
+rengas <- syys |> filter(ryhma == "auto") |>
+  mutate(jalkeen = as.numeric(kausi_alku >= UUDISTUS))
+laki <- rengas |>
+  group_by(sarja) |>
+  filter(sum(jalkeen) >= 3) |>
+  group_modify(\(d, k) {
+    X <- cbind(vakio = 1, t = d$t, aikaisuus10 = d$aikaisuus10, jalkeen = d$jalkeen,
+               aikaisuus10_x_jalkeen = d$aikaisuus10 * d$jalkeen)
+    f <- bayes_lm(X, d$ajoitus)
+    b <- f$b[, "aikaisuus10_x_jalkeen"]
+    tibble(n_jalkeen = sum(d$jalkeen), med = median(pros(b)), q05 = quantile(pros(b), 0.05),
+           q95 = quantile(pros(b), 0.95), p_pos = mean(b > 0), p = unname(f$p_arvo["aikaisuus10_x_jalkeen"]))
+  }) |> ungroup()
+laki_r <- laki |> filter(sarja == PAA_SARJA)
+```
+
+Kesäkuussa 2020 voimaan tullut tieliikennelaki muutti talvirenkaiden säännöt. Aiemmin talvirenkaita oli pakko käyttää joulu–helmikuussa säästä riippumatta. Nykyisin talvirenkaita on käytettävä marraskuun alusta maaliskuun loppuun, jos sää tai keli sitä edellyttää. Kalenterin sijaan päätöksen tekee nyt keli. Tästä syntyy toinen luonnollinen koe: jos laki toimii tarkoitetulla tavalla, renkaanvaihdon ajoituksen pitäisi seurata säätä aiempaa tarkemmin.
+
+`r if (nrow(laki_r)) paste0("Lakimuutoksen jälkeisiä syksyjä on aineistossa ", laki_r$n_jalkeen, " (2021–2025, koronasyksy 2020 on jätetty pois). Mallissa ensilumen vaikutuksen annetaan olla erisuuruinen ennen lakimuutosta ja sen jälkeen. Jos laki olisi saanut autoilijat vaihtamaan renkaat tarkemmin kelin mukaan, aikaisen ensilumen vaikutus lokakuun myyntiin olisi lakimuutoksen jälkeen suurempi kuin ennen sitä. Näin ei näytä käyneen: ero on ", fmt(laki_r$med, 1), " % (90 %:n väli ", fmt(laki_r$q05, 1), " … ", fmt(laki_r$q95, 1), " %). Todennäköisyys sille, että reagointi olisi voimistunut, on vain ", fmt(100 * laki_r$p_pos), " %, ja klassisen testin p-arvo on ", p_txt(laki_r$p), ".") else "Lakimuutoksen jälkeisiä syksyjä on aineistossa vielä liian vähän erilliseen arvioon."`
+
+`r if (nrow(laki_r)) "Tulos on luonteva, kun katsoo, mitä laki muutti. Ennen vuotta 2020 talvirenkaat olivat pakolliset vasta joulukuun alusta, mutta nastarenkaita sai käyttää marraskuun alusta ja kelin vaatiessa aiemminkin. Lokakuun ja marraskuun renkaanvaihdot tehtiin siis jo silloin kelin mukaan, eikä kalenteri sitonut niitä. Uudistus siirsi takarajaa joulukuusta marraskuuhun ja sitoi sen keliin, mutta lokakuun ja marraskuun välinen ajoitus oli keliperusteinen jo ennestään. Lisäksi viisi syksyä on vähän, ja väli on niin leveä, että se sopii yhteen sekä pienen heikkenemisen että pienen voimistumisen kanssa. Lainsäätäjän kannalta johtopäätös on, että toimialatilastosta ei löydy merkkejä siitä, että uudistus olisi muuttanut renkaanvaihdon ajoitusta. Jos vaikutusta halutaan arvioida luotettavasti, tarvitaan tarkempaa dataa, esimerkiksi rengasliikkeiden päiväkohtaisia vaihtomääriä tai poliisin rengasratsioiden tuloksia." else ""`
+
+# Lumityöt: mitä talvi maksaa valtiolle ja kaupungeille?
+
+```{r}
+#| label: lumityot
+# Tutkihankintojen ostolaskut luokittain ja kuukausittain (data-skriptin
+# tutki-vaihe). Luokitus tehdään hankintakategorian, tuote- ja palveluryhmän
+# ja tilin tekstistä.
+LT_LUOKAT <- tribble(
+  ~luokka,                                  ~regex,
+  "Talvityöt: suola, kattolumet, lumityöt", "(^|[^a-zåäö])suola|kattolum|(^|[^a-zåäö])lume|lumity|auraus|hiekoi|hiekot|liukkau|talvikunnossa|talvihoito|jäänpoist",
+  "Väylien ja alueiden kunnossapito",       "maa- ja vesirakenteiden korjaus- ja kunnossapito|alueiden kunnossapit"
+)
+tutki_ok <- !is.null(tutki_kat) && nrow(tutki_kat) > 0
+lt_malli <- tibble()
+if (tutki_ok) {
+  kat <- tutki_kat |>
+    mutate(teksti = tolower(paste(hankintakategoria, tuote_palveluryhma, tili)),
+           luokka = case_when(grepl(LT_LUOKAT$regex[1], teksti) ~ LT_LUOKAT$luokka[1],
+                              grepl(LT_LUOKAT$regex[2], teksti) ~ LT_LUOKAT$luokka[2],
+                              TRUE ~ "muut"),
+           kausi_alku = talvikausi_alku(kk))
+  lt_tilit <- kat |> filter(luokka != "muut") |>
+    group_by(luokka, tili) |> summarise(meur = sum(euroa) / 1e6, .groups = "drop") |>
+    arrange(luokka, desc(meur))
+  # Täydet talvet: marraskuusta huhtikuuhun kaikki kuukaudet aineistossa
+  kk_mukana <- unique(kat$kk)
+  taydet <- unique(kat$kausi_alku)
+  taydet <- taydet[map_lgl(taydet, \(k) all(seq(as.Date(sprintf("%d-11-01", k)), by = "month", length.out = 6) %in% kk_mukana))]
+  talvi_kk <- kat |> filter(month(kk) %in% c(11:12, 1:4), kausi_alku %in% taydet)
+  # Suhde kaikkiin saman talven ostoihin poistaa sen, että aineistoon on tullut
+  # mukaan uusia kaupunkeja ja hyvinvointialueita eri vuosina.
+  lt_kausi <- talvi_kk |>
+    group_by(kausi_alku) |> mutate(kaikki = sum(euroa)) |>
+    filter(luokka != "muut") |>
+    group_by(luokka, kausi_alku, kaikki) |> summarise(euroa = sum(euroa), .groups = "drop") |>
+    inner_join(kansallinen |> select(kausi_alku, lumipaivat), by = "kausi_alku") |>
+    mutate(t = (kausi_alku - 2020) / 10, osuus = euroa / kaikki)
+  lt_kk <- kat |> filter(luokka != "muut", kausi_alku %in% taydet) |>
+    group_by(luokka, kk_nro = month(kk)) |>
+    summarise(euroa = sum(euroa) / length(taydet), .groups = "drop") |>
+    group_by(luokka) |> mutate(osuus_vuodesta = euroa / sum(euroa)) |> ungroup()
+  lt_malli <- lt_kausi |>
+    filter(euroa > 0, !is.na(lumipaivat)) |>
+    group_by(luokka) |>
+    filter(n() >= 6, sd(lumipaivat) > 0) |>
+    group_modify(\(d, k) {
+      if (nrow(d) == 0L) return(tibble())
+      f <- bayes_lm(cbind(vakio = 1, t = d$t, lumi10 = d$lumipaivat / 10), log(d$osuus))
+      b <- f$b[, "lumi10"]
+      tibble(n = nrow(d), vuodet = paste(talvikausi_nimi(range(d$kausi_alku)), collapse = "–"),
+             keski = mean(tail(d$euroa, 3)), med = median(pros(b)), q05 = quantile(pros(b), 0.05),
+             q95 = quantile(pros(b), 0.95), p_pos = mean(b > 0), p = unname(f$p_arvo["lumi10"]),
+             draws = list(b))
+    }) |> ungroup()
+  tutki_ok <- nrow(lt_kausi) > 0
+}
+```
+
+`r if (!tutki_ok) "Talvikunnossapidon laskuaineistoa ei ollut käytettävissä, joten tämä osio jää pois." else ""`
+
+`r if (tutki_ok) paste0("Valtion ja osan kaupungeista ja hyvinvointialueista ostolaskut ovat avointa dataa Tutkihankintoja-palvelussa. Mukana ovat valtion talousarviotalous sekä osalta vuosista esimerkiksi Helsinki ja Vantaa. Laskut on jaettu kahteen ryhmään niiden luokituksen perusteella. **Talvitöihin** kuuluvat suoraan talveen liittyvät ostot, kuten tiesuola ja kattolumien pudotus. **Väylien ja alueiden kunnossapitoon** kuuluvat teiden, katujen ja muiden alueiden hoito ja korjaukset. Niihin sisältyy talvihoito, mutta myös kesän korjaustyöt. Täysiä talvia (marraskuusta huhtikuuhun) aineistossa on ", length(taydet), ".") else ""`
+
+```{r}
+#| label: fig-lumityot
+#| eval: !expr tutki_ok
+#| fig-height: 4.5
+#| fig-cap: "Kuinka suuri osa vuoden ostoista laskutetaan kunakin kuukautena, Tutkihankintoja-aineiston täydet talvet."
+ggplot(lt_kk, aes(factor(kk_nro, levels = c(7:12, 1:6),
+                         labels = c("hei", "elo", "syy", "lok", "mar", "jou", "tam", "hel", "maa", "huh", "tou", "kes")),
+                  100 * osuus_vuodesta, fill = luokka)) +
+  geom_hline(yintercept = 100 / 12, colour = "grey50", linetype = 2) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = c("#2171b5", "#d6604d"), name = NULL) +
+  labs(x = NULL, y = "% vuoden ostoista", title = "Milloin talvi laskutetaan?",
+       subtitle = "Katkoviiva: tasainen laskutus (1/12 vuodesta)") +
+  theme(legend.position = "top")
+```
+
+`r if (tutki_ok) "**Miten kuvaa luetaan?** Pylväs kertoo, kuinka monta prosenttia ryhmän koko vuoden ostoista laskutetaan kyseisenä kuukautena. Jos laskut jakautuisivat tasan, jokainen pylväs ulottuisi katkoviivaan. Talvitöiden laskut kasautuvat talvikuukausille, väylien kunnossapidon laskut jakautuvat tasaisemmin." else ""`
+
+```{r}
+#| label: lumityot-taulu
+#| eval: !expr tutki_ok && nrow(lt_malli) > 0
+kable(lt_malli |> transmute(ryhmä = luokka, talvia = n, talvet = vuodet,
+                            `ostot talvessa, M€` = fmt(keski / 1e6, 1),
+                            `+10 lumipäivää, % (90 % väli)` = paste0(fmt(med, 1), " (", fmt(q05, 1), " … ", fmt(q95, 1), ")"),
+                            `P(> 0)` = paste0(fmt(100 * p_pos), " %"), p = map_chr(p, p_txt)),
+      align = "lrlrrrr",
+      caption = "Kymmenen lumipäivää tavallista enemmän: muutos ryhmän osuudessa kaikista saman talven ostoista. Ostot talvessa on marras–huhtikuun keskiarvo kolmelta viimeiseltä talvelta.")
+```
+
+`r if (tutki_ok && nrow(lt_malli)) paste0("Malli selittää kunkin ryhmän osuutta kaikista saman talven ostoista talven lumipäivillä ja pitkän aikavälin suuntauksella. Osuutta käytetään euromäärän sijaan, koska aineistoon on tullut eri vuosina mukaan uusia kaupunkeja ja hyvinvointialueita. Ne kasvattavat kaikkia ostoja yhtä aikaa, joten osuuteen ne eivät vaikuta. Kun talvessa on kymmenen lumipäivää tavallista enemmän, muutos on ", paste0(tolower(lt_malli$luokka), ": ", fmt(lt_malli$med, 1), " % (90 %:n väli ", fmt(lt_malli$q05, 1), " … ", fmt(lt_malli$q95, 1), " %)", collapse = "; "), ". Talvia on vähän, joten välit ovat leveitä. Lisäksi moni hoitourakka on kiinteähintainen: urakoitsija saa saman korvauksen talven lumimäärästä riippumatta, jolloin lumi näkyy laskuissa vasta seuraavissa kilpailutuksissa.") else ""`
+
+```{r}
+#| label: lumityot-poiminnat
+lt_tv <- if (tutki_ok && nrow(lt_malli)) lt_malli |> filter(grepl("^Talvityöt", luokka)) else tibble()
+lt_vy <- if (tutki_ok && nrow(lt_malli)) lt_malli |> filter(grepl("^Väylien", luokka)) else tibble()
+```
+
+`r if (nrow(lt_tv) && nrow(lt_vy)) paste0("Ryhmät käyttäytyvät hyvin eri tavoin. Suoraan talveen liittyvät ostot seuraavat lunta: kun talvessa on kymmenen lumipäivää tavallista enemmän, niiden osuus kaikista ostoista kasvaa noin ", fmt(lt_tv$med), " %. Todennäköisyys kasvulle on ", fmt(100 * lt_tv$p_pos), " %. Klassisessa testissä p-arvo on ", p_txt(lt_tv$p), ", eli tulos jää aivan tavanomaisen 5 %:n merkitsevyysrajan tuntumaan. Euroissa summat ovat pieniä, keskimäärin ", fmt(lt_tv$keski / 1e6, 1), " miljoonaa euroa talvessa. Laajojen kunnossapitotilien osuus ei sen sijaan seuraa lunta (", fmt(lt_vy$med, 1), " %, todennäköisyys kasvulle ", fmt(100 * lt_vy$p_pos), " %), vaikka niiden kautta kulkee noin ", fmt(lt_vy$keski / 1e6), " miljoonaa euroa talvessa.\n\nTämä on sopimusten hinnoittelun jälki. Tie- ja katuverkon hoitourakat kilpailutetaan monivuotisina, ja ne laskutetaan pääosin kiinteinä kuukausierinä. Lumisen talven lisätyö jää urakoitsijan kannettavaksi tai siirtyy seuraavan kilpailutuksen hintaan. Kertaostot, kuten suola ja kattolumien pudotus, ostetaan tarpeen mukaan, ja ne näyttävät lumen heti. Veronmaksajan kannalta kiinteähintainen urakka on siis eräänlainen sääsuojaus: julkinen talous ei heilu lumen mukana, mutta suojauksen hinta on mukana urakan hinnassa.") else ""`
+
+
+# Vastaskenaariot: aikainen, myöhäinen ja 2050-luvun syksy
+
+```{r}
+#| label: skenaariot
+# Kansalliset vertailutalvet samoilla määritelmillä kuin sarjan ensimmäisessä
+# osassa: S0 = 1991–2020 keskiarvo, S1 = lauhin talvi (pienin pakkasmäärä)
+# 1991–2025, S2 = talvi, jonka pakkasmäärä on lähimpänä 90. persentiiliä,
+# S3 = S0 + pitkän aikavälin trendi vuodesta 2005 vuoteen 2050.
+kv <- kansallinen |> filter(kausi_alku %in% 1991:2025, !is.na(fdd), !is.na(ensilumi))
+s0 <- kansallinen |> filter(kausi_alku %in% 1991:2020) |>
+  summarise(across(c(ensilumi, lumipaivat), \(x) mean(x, na.rm = TRUE)))
+s1 <- kv |> slice_min(fdd, n = 1, with_ties = FALSE)
+s2 <- kv |> slice_min(abs(fdd - quantile(kv$fdd, 0.9)), n = 1, with_ties = FALSE)
+trendi_draws <- function(muuttuja) {
+  d <- kansallinen |> filter(!is.na(.data[[muuttuja]]))
+  bayes_lm(cbind(vakio = 1, t = (d$kausi_alku - 1990) / 10), d[[muuttuja]])$b[, "t"] * 4.5
+}
+sken <- tibble(
+  skenaario = c("S1 lauha talvi", "S2 kova talvi", "S3 2050-talvi"),
+  kausi = c(talvikausi_nimi(s1$kausi_alku), talvikausi_nimi(s2$kausi_alku), "trendi vuoteen 2050"),
+  ensilumi = list(s1$ensilumi, s2$ensilumi, s0$ensilumi + trendi_draws("ensilumi")),
+  lumipaivat = list(s1$lumipaivat, s2$lumipaivat, s0$lumipaivat + trendi_draws("lumipaivat"))
+)
+
+# Syksyn kaupan muutos: määrämallin kerroin x ensilumen muutos.
+# Euroiksi toimialan vuosiliikevaihdolla (jos saatavilla) ja loka–joulukuun osuudella.
+viim_lv <- if (!is.null(yrtt)) yrtt |> filter(!is.na(euroa)) |> group_by(koodi) |> slice_max(vuosi, n = 1) |> ungroup() |>
+  select(koodi, vuosi_lv = vuosi, liikevaihto = euroa) else NULL
+syysosuus <- profiili |> group_by(sarja) |> summarise(osuus = sum(ind[kk %in% 10:12]) / sum(ind), .groups = "drop")
+
+kauppa_tase <- mallit |>
+  # Taseeseen vain päällekkäisyydettömät talvialat: tarkat talvivarustealat ja
+  # autoalan tarkin sarja (45 vain, jos 4520/4532 puuttuvat).
+  filter(mittari == "maara", ryhma == "talvivarusteet" |
+           (ryhma == "auto" & (sarja != "Autokauppa ja -korjaus" | sarja == PAA_SARJA))) |>
+  left_join(kauppa |> distinct(sarja, koodi), by = "sarja") |>
+  left_join(syysosuus, by = "sarja") |>
+  { \(x) if (is.null(viim_lv)) mutate(x, liikevaihto = NA_real_, vuosi_lv = NA_integer_) else left_join(x, viim_lv, by = "koodi") }() |>
+  crossing(sken |> select(skenaario, kausi, ensilumi)) |>
+  mutate(muutos = pmap(list(draws, ensilumi), \(b, e) exp(b * (-(e - s0$ensilumi) / 10)) - 1)) |>
+  select(sarja, koodi, skenaario, kausi, liikevaihto, osuus, muutos) |>
+  unnest_longer(muutos, indices_to = "draw") |>
+  mutate(euroa = liikevaihto * osuus * muutos)
+
+kauppa_yht <- kauppa_tase |>
+  group_by(skenaario, kausi, draw) |>
+  summarise(euroa = if (all(is.na(euroa))) NA_real_ else sum(euroa, na.rm = TRUE), .groups = "drop") |>
+  group_by(skenaario, kausi) |>
+  summarise(med = median(euroa), q05 = quantile(euroa, 0.05, na.rm = TRUE),
+            q95 = quantile(euroa, 0.95, na.rm = TRUE), .groups = "drop")
+
+ens_txt <- function(e) {
+  pv <- as.Date("2000-10-01") + round(median(e))
+  paste0(day(pv), ".", month(pv), ".")
+}
+```
+
+Sarjan ensimmäisessä osassa määriteltiin neljä vertailutalvea. Tässä niiden kansallinen versio lasketaan samoilla säännöillä väestöpainotetusta säästä: normaalitalvi on talvien 1991–2020 keskiarvo (ensilumi keskimäärin `r ens_txt(s0$ensilumi)`), lauha talvi on lauhin talvi vuosina 1991–2026 (`r sken$kausi[1]`, ensilumi `r ens_txt(sken$ensilumi[[1]])`), kova talvi on talvi, jota kylmempiä on ollut vain joka kymmenes vuosi (`r sken$kausi[2]`, ensilumi `r ens_txt(sken$ensilumi[[2]])`), ja 2050-talvi jatkaa havaittua kehitystä (ensilumi noin `r ens_txt(sken$ensilumi[[3]])`).
+
+`r if (!is.null(viim_lv) && any(is.finite(kauppa_yht$med))) paste0("Euroiksi muutos lasketaan toimialojen viimeisimmästä vuosiliikevaihdosta (Tilastokeskus) ja loka–joulukuun osuudesta vuoden myynnistä. Lauhan talven myöhäinen ensilumi muuttaisi tarkasteltujen talvikaupan alojen syysmyyntiä ", fmt(kauppa_yht$med[1] / 1e6, 1), " miljoonaa euroa (90 %:n väli ", fmt(kauppa_yht$q05[1] / 1e6, 1), " … ", fmt(kauppa_yht$q95[1] / 1e6, 1), "). Kovan talven aikainen ensilumi muuttaisi sitä ", fmt(kauppa_yht$med[2] / 1e6, 1), " miljoonaa euroa ja 2050-talvi ", fmt(kauppa_yht$med[3] / 1e6, 1), " miljoonaa euroa.") else "Toimialojen euromääräistä liikevaihtoa ei ollut ladattu, joten vaikutukset raportoidaan vain prosentteina yllä olevassa taulukossa."`
+
+```{r}
+#| label: tase
+tase <- kauppa_tase |>
+  transmute(alue = "FI", mittari = paste0("syysmyynti: ", sarja), skenaario, draw,
+            arvo_luonnollinen = 100 * muutos, yksikko = "% loka–joulukuun myynnistä", euroa)
+if (tutki_ok && nrow(lt_malli)) {
+  s0_lumi <- s0$lumipaivat
+  tase <- bind_rows(tase,
+    lt_malli |>
+      crossing(sken |> select(skenaario, lumipaivat)) |>
+      mutate(muutos = pmap(list(draws, lumipaivat), \(b, l) exp(b * ((l - s0_lumi) / 10)) - 1)) |>
+      select(luokka, keski, skenaario, muutos) |>
+      unnest_longer(muutos, indices_to = "draw") |>
+      transmute(alue = "FI", mittari = paste0("julkiset ostot: ", luokka), skenaario, draw,
+                arvo_luonnollinen = 100 * muutos, yksikko = "% talven ostoista", euroa = keski * muutos))
+}
+stopifnot(!anyDuplicated(tase[c("mittari", "skenaario", "draw")]))
+tallenna_atom(tase, here("data", "talvi", "p03_tase_draws.qs2"))
+```
+
+# Rajoitukset
+
+- **Koko maan luvut.** Kaupan liikevaihtokuvaaja julkaistaan vain koko maan tasolla, joten myös sää on koko maan väestöpainotettu keskiarvo. Jos ensilumi sataa Lapissa ja Uudellamaalla eri aikaan, alueelliset erot sekoittuvat keskiarvoon, mikä todennäköisesti heikentää havaittua yhteyttä.
+- **Indeksi eikä euroja.** Liikevaihtokuvaaja on indeksi. Euromuunnos perustuu toimialan vuosiliikevaihtoon, ja se on vain suuntaa antava.
+- **Toimiala eikä tuote.** Autoalan sarjassa on renkaiden lisäksi autokauppa ja korjaamot, ja vähittäiskaupan joulukuussa näkyy joulu. Vaikutukset koskevat koko toimialaa, joten renkaiden oma vaikutus on todennäköisesti tätä suurempi.
+- **Lyhyt aikasarja lakimuutoksen jälkeen.** Vuoden 2020 lakimuutoksen jälkeisiä syksyjä on vasta muutama, joten sen arvio on epävarma.
+- **Ostolaskut eivät ole työmäärä.** Talvikunnossapidon sopimukset ovat usein kiinteähintaisia tai monivuotisia, joten laskujen summa ei välttämättä seuraa lumen määrää. Lisäksi Tutkihankintoja kattaa vain osan kunnista ja osan vuosista, ja tunnistus perustuu laskujen luokitusten tekstiin.
+
+# Miten dataa ja analyysiä voi käyttää käytännössä?
+
+- **Tilastojen käyttäjät** voivat ottaa opiksi siitä, että toimialatason kuukausiluku voi peittää suuriakin säävaikutuksia. Jos halutaan tietää, miten sää vaikuttaa kauppaan, tarvitaan tarkempaa dataa: kapeampi toimiala, lyhyempi aikaväli tai alueellinen jako.
+- **Kunnat ja valtio** voivat verrata talvikunnossapidon kulujen vaihtelua lumen vaihteluun ja arvioida, kuinka paljon sopimusten hinnoittelumalli siirtää sääriskiä urakoitsijalle tai tilaajalle.
+- **Lainsäätäjä** voi seurata, toimiiko keliperusteinen talvirengasvelvoite tarkoitetulla tavalla, eli seuraako renkaanvaihto keliä aiempaa tarkemmin.
+
+# Miten tätä voi hyödyntää yrityksessä?
+
+- **Oma data voittaa toimialatilaston.** Toimialan kuukausiluvuissa sää hukkuu, mutta yrityksen omassa päivä- tai viikkomyynnissä se näkyy. Kun oma myynti yhdistetään avoimeen säädataan, saadaan selville, kuinka paljon ensilumi siirtää juuri oman liikkeen myyntiä ja kuinka nopeasti. Se on kilpailuetu, koska kilpailija näkee saman toimialatilaston kuin sinä.
+- **Säätietoinen kassavirta.** Jos ensilumi siirtää myyntiä mutta ei lisää sitä, rahoitustarve voidaan ennustaa: aikainen talvi tuo kassaan rahaa aikaisemmin ja myöhäinen myöhemmin. Rahoituslimiitti voidaan mitoittaa myöhäisen syksyn mukaan sen sijaan, että varauduttaisiin keskimääräiseen syksyyn.
+- **Ajanvarauksen dynaaminen hinnoittelu.** Rengashotellin tai -liikkeen kannattaa hinnoitella vaihtoajat kysynnän mukaan: halvemmalla ennen ensilunta, kalliimmalla ensilumen jälkeisinä päivinä. Asiakkaat, jotka voivat vaihtaa renkaat aikaisin, tasoittavat ruuhkaa, ja kapasiteetti riittää useammalle.
+- **Urakkasopimuksen sääehto.** Kun lumen määrän vaikutus kustannuksiin tiedetään, urakkasopimukseen voi kirjata sääindeksin: hinta joustaa lumipäivien mukaan, eikä kummankaan osapuolen tarvitse hinnoitella varmuusmarginaalia huonon talven varalle.
+- **Ostot ja varastot.** Jos sää vain siirtää myyntiä, varastoja ei kannata kasvattaa aikaisen talven toivossa, vaan ajoittaa toimitukset joustavasti. Jos sää taas lisää myyntiä pysyvästi, sääennuste kannattaa ottaa mukaan ostosuunnitelmaan.
+
+Jos haluat selvittää, miten sää tai jokin muu ulkoinen tekijä vaikuttaa oman yrityksesi myynnin ajoitukseen ja määrään, ota yhteyttä osoitteessa [kristianvepsalainen.com](https://www.kristianvepsalainen.com).
+
+# Lähteet
+
+**Aineistot**
+
+- Tilastokeskus: Kaupan liikevaihtokuvaaja (kuukausittainen liikevaihdon alkuperäinen indeksisarja toimialoittain, 2021 = 100).
+- Tilastokeskus: Yritysten rakenne- ja tilinpäätöstilasto (toimialojen liikevaihto) ja Paavo-postinumeroalueaineisto (asukasluvut).
+- Ilmatieteen laitos: säähavainnot (lumensyvyys ja lämpötila), kuten sarjan ensimmäisessä osassa.
+- Valtiokonttori, kaupungit ja hyvinvointialueet: Tutkihankintoja-palvelun ostolaskut (avoindata.fi).
+
+**Säädökset ja tutkimukset**
+
+- Tieliikennelaki (729/2018), voimaan 1.6.2020: talvirenkaiden keliperusteinen käyttövelvoite 1.11.–31.3.
+- Roth Tran, B. (2023). Sellin' in the Rain: Weather, Climate, and Retail Sales. *Management Science* 69(12), 7423–7447. <https://doi.org/10.1287/mnsc.2023.4799>

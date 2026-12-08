@@ -5,7 +5,6 @@ author: "Kristian Vepsäläinen"
 date: 2026-12-02
 categories: [Hilma, julkiset hankinnat, ostolaskut, avoin data, bayes, ennustaminen]
 lang: fi
-draft: true
 format:
   html:
     code-fold: true

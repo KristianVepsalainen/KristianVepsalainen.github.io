@@ -1,0 +1,364 @@
+---
+title: "Julkinen raha ei valehtele, osa 6: Joulukuun ryntäys"
+description: "Kuluttaako julkinen sektori rahansa loppuun ennen budjettivuoden vaihtumista? Hankintailmoitusten, hankintapäätösten ja ostolaskujen kausivaihtelu, kuukausiennuste ja vastaskenaario."
+author: "Kristian Vepsäläinen"
+date: today
+categories: [Hilma, julkiset hankinnat, budjetti, kausivaihtelu, bayes, ennustaminen]
+lang: fi
+draft: true
+format:
+  html:
+    code-fold: true
+    code-summary: "Näytä koodi"
+    toc: true
+    toc-depth: 3
+execute:
+  warning: false
+  message: false
+  freeze: auto
+---
+
+```{r}
+#| label: setup
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(here)
+  library(qs2)
+  library(brms)
+  library(ggdist)
+  library(patchwork)
+})
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+options(mc.cores = 4)
+
+source(here("R", "hilma", "hilma-io.R"))
+source(here("R", "hilma", "hilma-eforms-parse.R"))
+source(here("R", "hilma", "hilma-helpers.R"))
+source(here("R", "hilma", "hilma-tutki-aggregate.R"))
+
+models_dir <- here("data", "hilma", "models")
+dir.create(models_dir, showWarnings = FALSE, recursive = TRUE)
+
+idx <- hd("hilma_index")
+ef  <- ef_load()
+tutki_aggregate()
+daily <- hd("tutki_agg_daily")
+deflate <- make_deflator(hd("eurostat_hicp_fi"))
+
+this_year <- as.integer(format(Sys.Date(), "%Y"))
+mon_fi <- c("tammi", "helmi", "maalis", "huhti", "touko", "kesä",
+            "heinä", "elo", "syys", "loka", "marras", "joulu")
+```
+
+```{r}
+#| label: data-prep
+
+# 1) Hankintailmoitukset kuukausittain (täydet vuodet syyskuusta 2018 alkaen)
+cn_m <- idx |>
+  filter(mainType == "ContractNotices", !isPlan, !is.na(datePublished)) |>
+  mutate(month = lubridate::floor_date(as.Date(datePublished), "month")) |>
+  count(month, name = "n") |>
+  filter(month >= as.Date("2019-01-01"), month < as.Date(paste0(this_year, "-01-01"))) |>
+  mutate(year = as.integer(format(month, "%Y")), m = as.integer(format(month, "%m")),
+         days = lubridate::days_in_month(month))
+
+# 2) Hankintapäätökset (eForms: sopimuksen tekopäätöksen päivä)
+aw_m <- ef$contracts |>
+  filter(!is.na(award_date)) |>
+  mutate(month = lubridate::floor_date(award_date, "month")) |>
+  count(month, name = "n") |>
+  filter(month < as.Date(paste0(this_year, "-01-01"))) |>
+  mutate(year = as.integer(format(month, "%Y")), m = as.integer(format(month, "%m")),
+         days = lubridate::days_in_month(month))
+full_aw_years <- aw_m |> count(year) |> filter(n == 12) |> pull(year)
+aw_m <- aw_m |> filter(year %in% full_aw_years)
+
+# 3) Valtion ostolaskut päivittäin
+state_label <- daily |> group_by(sektori) |> summarise(e = sum(eur)) |> slice_max(e, n = 1) |> pull(sektori)
+inv <- daily |>
+  filter(sektori == state_label) |>
+  group_by(date) |> summarise(eur = sum(eur), invoices = sum(invoices), .groups = "drop") |>
+  mutate(year = as.integer(format(date, "%Y"))) |>
+  filter(year >= 2017, year < this_year) |>
+  mutate(eur_real = deflate(eur, year))
+
+# Vuoden viimeisen viikon (24.–31.12.) laskutus suhteessa muuhun vuoteen
+ratio_by_year <- inv |>
+  mutate(last_week = date >= as.Date(paste0(year, "-12-24"))) |>
+  group_by(year) |>
+  summarise(lw = sum(eur_real[last_week]) / sum(last_week) * 7,           # viikkoa kohden
+            other = sum(eur_real[!last_week]) / sum(!last_week) * 7,
+            .groups = "drop") |>
+  mutate(ratio = lw / other)
+rat_bb <- bb(ratio_by_year$ratio, n = 4000)
+
+stopifnot(nrow(cn_m) >= 60, nrow(inv) > 1000)
+```
+
+## Lyhyesti
+
+- Julkisen sektorin budjetti on vuosittainen. Jos rahaa jää käyttämättä, se voi kadota tai pienentää ensi vuoden budjettia. Tämä luo kannustimen käyttää rahat ennen vuoden loppua.
+- Tarkastelin kolmea julkisen ostamisen vaihetta: **hankintailmoituksia** (aie), **hankintapäätöksiä** (sopimus) ja **ostolaskuja** (maksu).
+- Valtion ostolaskuissa vuoden viimeisen viikon laskutus on tyypillisesti `r dec(median(rat_bb), 1)`-kertainen muun vuoden keskimääräiseen viikkoon verrattuna. Osa piikistä on kirjanpidollista ajoitusta.
+- Rakensin kausimallin, joka ennustaa hankintailmoitusten määrän kuukausittain vuodelle `r this_year + 1`, ja testasin sen takautuvasti.
+
+## Miksi joulukuu on erityinen?
+
+Valtion ja kuntien määrärahat on myönnetty kalenterivuodeksi. Jos virasto ei käytä määrärahaansa, se voi menettää sen, ja käyttämättä jäänyt raha voi olla perustelu pienemmälle budjetille seuraavana vuonna. Kun loppuvuodesta huomataan, että rahaa on jäljellä, syntyy kiire ostaa jotain ennen kuin vuosi vaihtuu.
+
+Ilmiö ei ole sinänsä väärin. Monet hankinnat on aidosti järkevää ajoittaa loppuvuoteen. Ongelma syntyy, jos kiire heikentää laatua: hankintoja ei suunnitella, kilpailutusta ei tehdä huolella tai ostetaan asioita, joita ei olisi muuten ostettu.
+
+::: {.callout-tip title="Sanasto"}
+- **Määräraha**: eduskunnan tai valtuuston myöntämä oikeus käyttää tietty summa tiettyyn tarkoitukseen tiettynä vuonna.
+- **Kausivaihtelu**: säännöllinen vaihtelu vuoden sisällä, esimerkiksi kesälomien aiheuttama notkahdus.
+- **Indeksi 100**: kuukauden arvo, joka vastaa vuoden keskimääräistä kuukautta. Arvo 150 tarkoittaa 50 % keskimääräistä enemmän.
+:::
+
+## Kolme vaihetta, kolme kausikuvaa
+
+```{r}
+#| label: profiles
+
+# Päiväkohtainen taso suhteessa saman vuoden keskiarvoon (indeksi 100)
+prof <- function(df, value, label) {
+  df |>
+    mutate(per_day = {{ value }} / days) |>
+    group_by(year) |> mutate(idx = 100 * per_day / mean(per_day)) |> ungroup() |>
+    group_by(m) |>
+    summarise(med = median(idx), lo = min(idx), hi = max(idx), .groups = "drop") |>
+    mutate(stage = label)
+}
+inv_m <- inv |>
+  mutate(month = lubridate::floor_date(date, "month")) |>
+  group_by(month) |> summarise(eur = sum(eur_real), .groups = "drop") |>
+  mutate(year = as.integer(format(month, "%Y")), m = as.integer(format(month, "%m")),
+         days = lubridate::days_in_month(month))
+
+profiles <- bind_rows(
+  prof(cn_m, n, "1. Hankintailmoitukset"),
+  if (nrow(aw_m) >= 12) prof(aw_m, n, "2. Hankintapäätökset"),
+  prof(inv_m, eur, "3. Ostolaskut (eurot)")
+)
+```
+
+```{r}
+#| label: fig-profiles
+#| fig-cap: "Kuukausittainen taso suhteessa vuoden keskimääräiseen kuukauteen (indeksi 100). Viiva: vuosien mediaani, nauha: vuosien vaihteluväli."
+#| fig-height: 6
+
+ggplot(profiles, aes(m, med)) +
+  geom_hline(yintercept = 100, linetype = 2, colour = "grey50") +
+  geom_ribbon(aes(ymin = lo, ymax = hi), fill = pal[["blue"]], alpha = 0.2) +
+  geom_line(colour = pal[["navy"]], linewidth = 1) +
+  geom_point(aes(colour = m == 12), size = 2.5) +
+  scale_colour_manual(values = c(`TRUE` = pal[["red"]], `FALSE` = pal[["navy"]]), guide = "none") +
+  facet_wrap(~stage, ncol = 1, scales = "free_y") +
+  scale_x_continuous(breaks = 1:12, labels = mon_fi) +
+  labs(x = NULL, y = "Indeksi (keskimääräinen kuukausi = 100)",
+       title = "Missä vaiheessa joulukuu erottuu?")
+
+dec_idx <- profiles |> filter(m == 12) |> select(stage, med)
+```
+
+**Kuvan lukuohje.** Jokainen paneeli on yksi vaihe. Viiva näyttää, kuinka vilkas kukin kuukausi on tyypillisesti suhteessa vuoden keskimääräiseen kuukauteen. Kuukausien eri pituudet on huomioitu laskemalla taso päivää kohden. Vaalea nauha kertoo, kuinka paljon kuukausi on vaihdellut eri vuosina. Joulukuu on merkitty punaisella. Heinäkuun lomakausi on hyvä tarkistus: jos data toimii odotetusti, heinäkuun pitäisi näkyä hiljaisena kuukautena.
+
+```{r}
+#| label: tab-dec
+dec_idx |> transmute(Vaihe = stage, `Joulukuun indeksi` = num(med)) |> knitr::kable()
+```
+
+Kuvio paljastaa, missä vaiheessa joulukuu erottuu. Hankintailmoituksissa joulukuun indeksi on `r num(dec_idx$med[1])` ja ostolaskuissa `r num(dec_idx$med[nrow(dec_idx)])`. `r if (dec_idx$med[nrow(dec_idx)] > dec_idx$med[1] + 10) "**Joulukuun kiire näkyy rahassa voimakkaammin kuin ilmoituksissa.** Tämä on johdonmukaista sen kanssa, että loppuvuoden ostot tehdään pääosin olemassa olevien sopimusten ja puitejärjestelyjen kautta eikä uusilla kilpailutuksilla." else "Joulukuu ei erotu rahassa selvästi enemmän kuin ilmoituksissa."`
+
+## Vuoden viimeinen viikko
+
+Joulukuun keskiarvo voi kätkeä vielä jyrkemmän ilmiön: kiire voi kasautua vuoden viimeisiin päiviin.
+
+```{r}
+#| label: lastweek
+
+# Testi: ovatko viimeisen viikon arkipäivät suurempia kuin muut joulukuun arkipäivät?
+wd <- inv |> filter(!format(date, "%u") %in% c("6", "7"),
+                    format(date, "%m") == "12") |>
+  mutate(last_week = date >= as.Date(paste0(year, "-12-24")))
+wt_lw <- wilcox.test(eur_real ~ last_week, data = wd, exact = FALSE)
+cd_lw <- cliff_delta(wd$eur_real[wd$last_week], wd$eur_real[!wd$last_week])
+stopifnot(nrow(ratio_by_year) >= 3)
+```
+
+```{r}
+#| label: fig-lastweek
+#| fig-cap: "Valtion ostolaskujen päivittäinen summa joulukuussa, viimeinen täysi vuosi."
+#| fig-height: 4.5
+
+last_full <- max(inv$year)
+ggplot(filter(inv, year == last_full, format(date, "%m") %in% c("11", "12")),
+       aes(date, eur_real, fill = date >= as.Date(paste0(last_full, "-12-24")))) +
+  geom_col() +
+  scale_fill_manual(values = c(`TRUE` = pal[["red"]], `FALSE` = pal[["blue"]]), guide = "none") +
+  scale_y_continuous(labels = lab_eur) +
+  scale_x_date(date_breaks = "1 week", date_labels = "%d.%m.") +
+  labs(x = NULL, y = "Laskutettu päivässä", title = paste("Marras–joulukuu", last_full))
+```
+
+**Kuvan lukuohje.** Jokainen pylväs on yksi päivä marras- ja joulukuussa. Punaiset pylväät ovat jouluaatosta vuoden loppuun. Viikonloppuina laskuja kirjataan vähän, joten pylväät ovat matalia. Päivämäärä on laskun kirjauspäivä, joka voi olla muutaman päivän myöhemmin kuin laskun lähetys.
+
+Vuoden viimeisen viikon (24.–31.12.) laskutus viikkoa kohden oli keskimäärin **`r dec(median(rat_bb), 2)`-kertainen** muuhun vuoteen verrattuna (90 %:n väli `r ci(rat_bb, f = \(x) dec(x, 2))`, vuodet `r min(ratio_by_year$year)`–`r max(ratio_by_year$year)`).
+
+**Testin valinta.** Verrattiin joulukuun arkipäiviä: ovatko viimeisen viikon päivät suurempia kuin joulukuun muut arkipäivät? Päivittäiset summat ovat hyvin vinosti jakautuneita (yksittäinen suuri lasku voi moninkertaistaa päivän summan), joten käytin **Wilcoxonin–Mannin–Whitneyn testiä**. Wilcoxon: p `r fi_p(wt_lw$p.value)`, Cliffin delta `r dec(cd_lw, 2)`.
+
+Tulkinnassa on yksi tärkeä varaus. Valtion tilinpäätös suljetaan vuodenvaihteessa, ja laskuja voidaan kirjata vuoden viimeisille päiville kirjanpidollisista syistä. **Osa viimeisen viikon piikistä on kirjanpitoa eikä ostamista.** Ostolaskudata ei pysty erottamaan näitä toisistaan.
+
+::: {.callout-note title="Faktalaatikko: Yhdysvaltain liittovaltion vuoden lopun kiire"}
+Taloustieteilijät **Jeffrey Liebman ja Neale Mahoney** tutkivat Yhdysvaltain liittovaltion hankintoja (*American Economic Review*, 2017). Heidän tuloksensa:
+
+- Liittovaltion **budjettivuoden viimeisen viikon hankinnat olivat 4,9-kertaiset** muun vuoden keskimääräiseen viikkoon verrattuna.
+- Vuoden lopussa hankitut **IT-projektit saivat selvästi heikompia laatuarvioita** kuin muuna aikana hankitut.
+- Tutkijat arvioivat, että mahdollisuus siirtää käyttämättömiä määrärahoja seuraavalle vuodelle vähentäisi tätä hukkaa.
+
+Suomessa määrärahojen siirtäminen on joissain tapauksissa mahdollista: valtiolla on siirtomäärärahoja, jotka voi käyttää kahden tai kolmen vuoden aikana. Kannustin on siis heikompi kuin Yhdysvalloissa. Meta-analyysia budjettivuoden lopun ilmiöstä en löytänyt.
+:::
+
+## Kausimalli ja ennuste
+
+Rakensin bayesilaisen mallin hankintailmoitusten kuukausittaiselle määrälle. Malli huomioi:
+
+- **kuukauden** (kausivaihtelu)
+- **ajallisen trendin** (määrien kasvu tai lasku vuosien välillä)
+- **kuukauden pituuden** (31 päivän kuukaudessa on enemmän työpäiviä kuin 28 päivän).
+
+Malli käyttää negatiivista binomijakaumaa, joka sopii lukumäärille, joiden vaihtelu on suurempaa kuin puhdas sattuma.
+
+```{r}
+#| label: model
+
+md <- cn_m |> mutate(mf = factor(m, levels = c(1:12)), t = (year - 2022) + (m - 1) / 12)
+fit_season <- brm(
+  n ~ mf + t + offset(log(days)),
+  family = negbinomial(),
+  data   = md,
+  prior  = c(prior(normal(4, 2), class = Intercept),
+             prior(normal(0, 0.5), class = b)),
+  chains = 4, iter = 2000, seed = 2026,
+  file = file.path(models_dir, "p6_season"), file_refit = "on_change"
+)
+stopifnot(max(rhat(fit_season), na.rm = TRUE) < 1.05)
+
+post <- as_draws_df(fit_season) |> as_tibble()
+mcols <- paste0("b_mf", 2:12)
+m_eff <- cbind(0, as.matrix(post[, mcols]))                       # tammikuu = 0
+dec_vs_rest <- exp(m_eff[, 12] - log(rowMeans(exp(m_eff[, 1:11]))))
+trend <- exp(post$b_t)
+
+# Hyvyystesti: jakautuvatko ilmoitukset kuukausille päivien suhteessa?
+gof <- cn_m |> group_by(m) |> summarise(n = sum(n), days = sum(days), .groups = "drop")
+chi_gof <- chisq.test(gof$n, p = gof$days / sum(gof$days))
+w_gof <- sqrt(as.numeric(chi_gof$statistic) / sum(gof$n))         # Cohenin w
+```
+
+**Kausivaihtelun testi.** Jos kausivaihtelua ei olisi, ilmoitukset jakautuisivat kuukausille niiden päivien määrän suhteessa. **Khiin neliö -yhteensopivuustesti** vertaa havaittua jakoa tähän: χ² = `r dec(chi_gof$statistic, 0)`, p `r fi_p(chi_gof$p.value)`. Vaikutuksen koko on Cohenin w = `r dec(w_gof, 2)`. Arvo yli 0,1 on pieni, yli 0,3 kohtalainen ja yli 0,5 suuri poikkeama tasaisesta.
+
+**Joulukuu mallissa.** Kun trendi ja kuukausien pituus on huomioitu, joulukuussa julkaistaan päivää kohden `r dec(median(dec_vs_rest), 2)`-kertainen määrä hankintailmoituksia muiden kuukausien keskiarvoon verrattuna (90 %:n väli `r ci(dec_vs_rest, f = \(x) dec(x, 2))`). Todennäköisyys sille, että joulukuu on keskimääräistä vilkkaampi, on `r pct(mean(dec_vs_rest > 1), 0)`. Ilmoitusten määrä muuttuu vuodessa `r dec(median(trend), 3)`-kertaiseksi.
+
+### Takautuva testi ja ennuste
+
+```{r}
+#| label: forecast
+
+bt_year <- max(md$year)
+fit_bt <- update(fit_season, newdata = filter(md, year < bt_year), seed = 2026, refresh = 0,
+                 file = file.path(models_dir, paste0("p6_season_bt", bt_year)),
+                 file_refit = "on_change")
+test <- filter(md, year == bt_year)
+pp_bt <- posterior_predict(fit_bt, newdata = test, ndraws = 2000)
+cover <- mean(test$n >= apply(pp_bt, 2, quantile, .05) & test$n <= apply(pp_bt, 2, quantile, .95))
+mape  <- mean(abs(apply(pp_bt, 2, median) - test$n) / test$n)
+naive <- mean(abs(filter(md, year == bt_year - 1)$n - test$n) / test$n)   # "sama kuin viime vuonna"
+
+fc_months <- seq(as.Date(paste0(this_year + 1, "-01-01")), by = "month", length.out = 12)
+nd_fc <- tibble(month = fc_months, m = 1:12, mf = factor(1:12, levels = 1:12),
+                year = this_year + 1, days = lubridate::days_in_month(fc_months),
+                t = (this_year + 1 - 2022) + (0:11) / 12)
+pp_fc <- posterior_predict(fit_season, newdata = nd_fc, ndraws = 2000)
+fc <- tibble(month = rep(fc_months, each = nrow(pp_fc)), n = as.vector(pp_fc))
+total_fc <- rowSums(pp_fc)
+qd_save(tibble(draw = seq_along(total_fc), total = total_fc, made = Sys.Date(),
+               target = this_year + 1),
+        file.path(hilma_dir, paste0("p6_forecast_", this_year + 1, ".qs2")))
+```
+
+Testasin mallin kuvittelemalla, että olen vuoden `r bt_year` alussa: sovitin mallin vain aiempiin vuosiin ja ennustin vuoden `r bt_year` jokaisen kuukauden. 90 %:n ennusteväli osui oikein `r pct(cover, 0)` kuukausista. Keskimääräinen virhe oli `r pct(mape, 0)` kuukauden toteumasta, kun yksinkertainen "sama kuin viime vuonna" -ennuste erehtyi `r pct(naive, 0)`.
+
+```{r}
+#| label: fig-forecast
+#| fig-cap: "Hankintailmoitusten kuukausittainen määrä: toteuma (pisteet) ja ennuste (jakaumat)."
+#| fig-height: 5
+
+hist2 <- filter(cn_m, year >= this_year - 3)
+ggplot() +
+  geom_line(data = hist2, aes(month, n), colour = "grey40") +
+  geom_point(data = hist2, aes(month, n), size = 1.5) +
+  stat_pointinterval(data = fc, aes(month, n), .width = c(0.5, 0.9), colour = pal[["blue"]]) +
+  scale_y_continuous(labels = \(x) num(x)) +
+  labs(x = NULL, y = "Hankintailmoituksia kuukaudessa",
+       title = paste("Ennuste vuodelle", this_year + 1))
+```
+
+**Kuvan lukuohje.** Mustat pisteet ovat toteutuneita kuukausia. Siniset pystyviivat ovat ennusteita: piste on todennäköisin arvo, paksu viiva kattaa puolet ja ohut viiva yhdeksän kymmenestä mahdollisesta lopputuloksesta.
+
+**Ennuste:** vuonna `r this_year + 1` Hilmassa julkaistaan todennäköisimmin **`r num(median(total_fc))` hankintailmoitusta** (90 %:n väli `r ci(total_fc, f = num)`). Ennuste on tallennettu päivättynä.
+
+## Vastaskenaario: entä jos joulukuu olisi tavallinen kuukausi?
+
+```{r}
+#| label: cf
+
+cf <- inv_m |>
+  group_by(year) |>
+  summarise(dec = sum(eur[m == 12]),
+            typical = sum(eur[m != 12] / days[m != 12]) / sum(m != 12) * 31,
+            .groups = "drop") |>
+  mutate(excess = dec - typical)
+excess_bb <- bb(cf$excess, n = 4000)
+share_excess <- median(cf$excess / cf$dec)
+```
+
+Jos valtion joulukuun laskutus olisi päivää kohden samalla tasolla kuin muina kuukausina keskimäärin, joulukuussa laskutettaisiin vuosittain noin **`r eur(median(excess_bb))` vähemmän** (90 %:n väli `r ci(excess_bb, f = eur)`). Se on `r pct(share_excess, 0)` joulukuun laskutuksesta.
+
+Tämä raha ei katoa: osa ostoista siirtyisi tasaisemmin muille kuukausille, ja osa on kirjanpidollista ajoitusta. Vastaskenaario kertoo kuitenkin, **kuinka paljon rahaa liikkuu kuukautena, jolloin hankintojen suunnitteluun on vähiten aikaa.** Jos Liebmanin ja Mahoneyn havainto loppuvuoden heikommasta laadusta pätee Suomeen edes osittain, tämä summa on se, jonka laatuun kannattaisi kiinnittää huomiota.
+
+## Miten tätä voi käyttää käytännössä?
+
+**Virastolle ja kunnalle:** kuukausittainen laskutusprofiili kertoo, onko oma organisaatio tyypillinen vai poikkeuksellisen loppuvuoteen painottunut. Jos joulukuu on moninkertainen, kannattaa tarkistaa, mitä joulukuussa ostetaan ja olisiko sen voinut suunnitella aiemmin.
+
+**Valtiovarainministeriölle:** siirtomäärärahojen laajempi käyttö on Liebmanin ja Mahoneyn suositus. Suomen data mahdollistaa sen vaikutuksen seuraamisen.
+
+**Tarjoajalle:** kuukausiennuste kertoo, milloin uusia kilpailutuksia julkaistaan eniten. Tarjoustiimin lomat kannattaa sijoittaa heinäkuuhun, ja kevät on vilkkainta aikaa.
+
+## Mitä tämä tarkoittaa yrityksellesi?
+
+- **Myynnin ajoitus.** Jos julkinen asiakas ostaa loppuvuodesta, myyntityö pitää tehdä syksyllä, ja tarjoukset ja hinnastot on oltava valmiina ennen marraskuuta. Kausiennuste kertoo tarkalleen, milloin.
+- **Kassavirran ennustaminen.** Toimittaja, jonka laskutus julkiselle sektorille painottuu joulukuuhun, voi ennustaa kassavirtansa ja käyttöpääomatarpeensa paremmin. Tästä hyötyvät myös pankki ja factoring-yhtiö.
+- **Yrityksen oma budjetointi.** Sama "käytä tai menetä" -kannustin syntyy myös yrityksissä, joissa yksiköillä on vuosibudjetit. Laskudatasta näkee, missä yksiköissä loppuvuoden ostopiikki on suurin, ja siitä voi päätellä, missä budjetointimallia kannattaisi muuttaa.
+- **Varastonhallinta ja logistiikka.** Tukkukauppiaat ja maahantuojat, jotka myyvät julkiselle sektorille, voivat mitoittaa varastonsa kausiennusteen mukaan.
+- **Petosten ja virheiden tunnistus.** Poikkeukselliset vuoden lopun piikit yksittäisessä yksikössä ovat tunnettu riskisignaali. Sisäinen tarkastus voi kohdentaa otantansa niihin.
+
+Rakennan tällaisia kausimalleja ja ennusteita avoimesta ja organisaation omasta datasta. **[Varaa maksuton 30 minuutin keskustelu](https://www.kristianvepsalainen.com)**, niin katsotaan, milloin sinun asiakkaasi ostavat.
+
+---
+
+### Lähteet
+
+**Data**
+
+- Hilma (hankintailmoitukset.fi), avoin rajapinta (hakuindeksi ja eForms-ilmoitukset).
+- Tutkihankintoja.fi-palvelun data (valtion ostolaskut), Valtiokonttori. Avoindata.fi, CC BY 4.0.
+- Eurostat: HICP (`prc_hicp_aind`).
+
+**Tutkimus**
+
+- Liebman, J. B. & Mahoney, N. (2017). Do expiring budgets lead to wasteful year-end spending? Evidence from federal procurement. *American Economic Review*, 107(11), 3510–3549.
+
+*Koodi: R (tidyverse, brms, ggdist). Kaikki analyysit ovat toistettavissa avoimella datalla.*

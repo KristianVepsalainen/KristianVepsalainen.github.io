@@ -1,0 +1,591 @@
+---
+title: "Kuinka paljon sähköä kunnan tekoäly vie? Kahvinkeitin, läppäri ja näyttö vertailussa"
+description: "Apulaisoikeusasiamies kutsui tekoälyn sähkönkulutusta huomattavaksi Humppilan tarkastuksessa. Laskin, mitä se tarkoittaa yhden kunnan työntekijän työpäivässä, ja milloin väite pitäisi paikkansa."
+author: "Kristian Vepsäläinen"
+date: "2026-12-15"
+categories: [tekoäly, julkinen hallinto, energia, avoin data, counterfactual]
+draft: true
+lang: fi
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Näytä koodi"
+    fig-width: 9
+    fig-height: 5.5
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+library(ggdist)
+library(patchwork)
+library(scales)
+library(qs2)
+library(here)
+
+select <- dplyr::select
+filter <- dplyr::filter
+
+source(here("R", "tekoaly-sahko", "simulaatio-funktiot.R"))
+
+theme_set(theme_minimal(base_size = 13) +
+            theme(plot.title.position = "plot",
+                  panel.grid.minor = element_blank()))
+
+fi_num <- function(x, acc = 0.1) number(x, accuracy = acc, big.mark = " ", decimal.mark = ",")
+fi_pct <- function(x, acc = 1) percent(x, accuracy = acc, decimal.mark = ",", suffix = " %")
+
+SIEMEN <- 20261127 # ratkaisun päivämäärä; jokainen simulointilohko asettaa siemenen itse
+N_SIM <- 200000
+```
+
+```{r}
+#| label: ennakkolaskenta
+#| include: false
+#| ref.label: !expr c("parametrit", "naytot", "simulointi", "humppila", "skenaariot", "kunta-ala")
+# Ajetaan laskentalohkot etukäteen, jotta tiivistelmän luvut ovat käytettävissä.
+# Lohkot asettavat siemenen itse, joten myöhempi uudelleenajo tuottaa samat luvut.
+```
+
+```{r}
+#| label: tiivistelma-luvut
+#| include: false
+# Renderöinnissä ennakkolaskenta on jo ajettu. Interaktiivisesti ajettaessa
+# tämä lohko ohitetaan, ja luvut lasketaan uudelleen myöhemmissä lohkoissa.
+if (exists("kahvi") && exists("naytto")) {
+  kuppi_wh <- mean(kahvi) / 2
+  naytto_kk_kwh <- median(naytto) * 21 / 1000
+  stopifnot(kuppi_wh > 0, naytto_kk_kwh > 0)
+}
+```
+
+## Lyhyesti
+
+Eduskunnan apulaisoikeusasiamies Susanna Lindroos-Hovinheimo tarkasti lokakuussa Humppilan kunnan tekoälyn käytön ([ratkaisu EOAK/7936/2026](https://www.finlex.fi/fi/viranomaiset/eduskunnan-oikeusasiamies/2026/7936), annettu 27.11.2026). Laillisuuden osalta tulos oli rauhallinen: lainvastaista menettelyä ei epäilty. Yksi lause jäi silti kiinnostamaan minua datatieteilijänä. Ratkaisun mukaan tekoälyn käyttö edellyttää datan käyttöä, joka aiheuttaa *huomattavaa sähkönkulutusta*, ja siksi apulaisoikeusasiamies piti suositeltavana ympäristövaikutusten arviointia.
+
+Kuinka huomattavaa? Ratkaisussa ei ole yhtään lukua. Tässä kirjoituksessa lasken sen avoimen datan ja vertaisarvioidun tutkimuksen avulla ja vertaan tulosta laitteisiin, joita jokainen kunnan työntekijä käyttää joka päivä: läppäriin, näyttöön ja kahvinkeittimeen.
+
+Päätulokset:
+
+- **Keskimääräinen kunnan työntekijä** kuluttaa tekoälyyn nykyisellä käyttötasolla noin **`r fi_num(mean(ai_nyt$wh))` wattituntia työpäivässä**. Yhden kahvikupin keittäminen vie noin `r fi_num(kuppi_wh, 1)` wattituntia, eli tekoälyn päiväannos on noin `r fi_num(100 * mean(ai_nyt$wh) / kuppi_wh, 1)` prosenttia yhdestä kahvikupista.
+- **Humppilan neljä Copilot-lisenssiä** kuluttavat koko vuodessa yhteensä noin `r fi_num(median(h_ai_kwh))` kilowattituntia, vaikka oletin kaikkien neljän käyttävän tekoälyä joka työpäivä. Se vastaa yhden toimistonäytön noin `r fi_num(median(h_ai_kwh) / naytto_kk_kwh)` kuukauden käyttöä.
+- Väite "huomattavasta" kulutuksesta alkaa pitää paikkansa vasta, jos käyttö muuttuu raskaisiin *päättelymalleihin* ja *agentteihin*. Silloin yhden käyttäjän päivittäinen kulutus voi nousta läppärin ja näytön kulutuksen yli.
+- Humppilassa kaksi johtajan virkaa lakkautettiin. Pelkkien kahden työpisteen (läppäri, näyttö, kahvi) sähkönkulutus on noin `r fi_num(suhde, 1)`-kertainen neljän Copilot-lisenssin kulutukseen verrattuna.
+
+Kaikki luvut ovat jakaumia, eivät yksittäisiä pistearvoja, koska maailma on jakauma. Siksi kerron jokaisesta tuloksesta myös vaihteluvälin.
+
+## Mitä tarkastuksessa todettiin
+
+Tarkastus tehtiin Teams-yhteydellä 26.10.2026, ja se oli osa apulaisoikeusasiamiehen omasta aloitteesta käynnistämää laajempaa selvitystä (EOAK/7586/2026). Taustalla oli syksyn uutisointi siitä, että Humppila lakkautti hallintojohtajan ja teknisen johtajan virat ja kertoi käyttävänsä tekoälyä esimerkiksi päätösesitysten ja kilpailutusten valmistelussa ([Verkkouutiset HS:n tietoihin viitaten](https://www.verkkouutiset.fi/a/hs-tekoaly-korvasi-kunnassa-useita-virkamiehia/)).
+
+Tarkastuksen havainnot tiivistettynä:
+
+- Kunnalla on käytössä **neljä Microsoft Copilot -lisenssiä**: kunnanjohtajalla, sivistys- ja hyvinvointijohtajalla, varhaiskasvatusjohtajalla ja pääkirjanpitäjällä. Muita tekoälytyökaluja virkatehtävissä ei saa käyttää.
+- Tekoälyä käytetään valmistelun tukena: lausunnoissa, tiivistelmissä, talousarvion valmistelussa ja hallintosäännön liitteiden päivityksessä. Yksilöä koskeviin päätöksiin sitä ei käytetä.
+- Salassa pidettäviä tietoja tai lähtökohtaisesti henkilötietoja ei käsitellä tekoälyllä.
+- Kunnanhallitus hyväksyi tekoälypolitiikan ja käyttöohjeen tarkastuspäivänä.
+- **Ympäristövaikutusten arviointia ei ollut tehty.**
+
+Apulaisoikeusasiamies piti käyttöä melko vähäisenä ja lähinnä avustavana. Hän suositteli koulutusta myös luottamushenkilöille ja ympäristövaikutusten arviointia.
+
+Juridisesti ratkaisu on mielestäni perusteltu ja maltillinen. Teknisesti siinä on kuitenkin kohtia, jotka ansaitsevat tarkemman katseen. Ensin laskelma, sitten kriittinen tarkastelu.
+
+## Mitä mitataan: wattitunti
+
+::: {.callout-note}
+## Faktalaatikko: mikä on wattitunti?
+
+**Watti (W)** kertoo, kuinka paljon sähköä laite käyttää *juuri nyt*. Ajattele sitä kuin veden virtausta hanasta.
+
+**Wattitunti (Wh)** kertoo, kuinka paljon sähköä on kulunut *yhteensä*. Se on kuin ämpäriin kertynyt vesi. Jos 10 watin laite on päällä tunnin, kuluu 10 wattituntia.
+
+**Kilowattitunti (kWh)** on tuhat wattituntia. Sähkölaskussa hinta on ilmoitettu kilowattitunteina.
+
+Esimerkki: 15 watin näyttö, joka on päällä 7,65 tuntia (kunta-alan yleistyöajan 38 tuntia 15 minuuttia viikossa jaettuna viidelle päivälle), kuluttaa 15 × 7,65 ≈ 115 wattituntia päivässä.
+:::
+
+## Aineistot ja oletukset
+
+Laskelma yhdistää kuusi lähdettä. Kokosin kaikki luvut yhteen taulukkoon, jotta jokainen oletus on näkyvissä ja jokaista voi kyseenalaistaa.
+
+```{r}
+#| label: parametrit
+
+parametrit <- tribble(
+  ~tekija, ~arvo, ~lahde,
+  "Yhden kehotteen energia, tavallinen malli",
+    "mediaani 0,34 Wh, kvartiiliväli 0,18–0,67 Wh",
+    "Microsoft Research: Energy Use of AI Inference (bottom-up-arvio yli 200 mrd parametrin malleille)",
+  "Yhden kehotteen energia, päättelymalli",
+    "mediaani 4,32 Wh (13-kertainen)",
+    "Sama lähde, skenaario jossa tokeneita 15 kertaa enemmän",
+  "Vertailuarvio, Google Gemini",
+    "mediaani 0,24 Wh",
+    "Elsworth ym. 2025, arXiv:2508.15734 (mitattu tuotantoympäristössä)",
+  "Kuntien työntekijöiden käyttötiheys",
+    "päivittäin 28 %, viikoittain 41 %, kuukausittain 13 %, kokeillut 14 %, ei koskaan 4 % (n = 380)",
+    "KT: Kunta- ja hyvinvointialan tekoälykysely 2026",
+  "Viestejä viikossa aktiivista käyttäjää kohden",
+    "18 mrd / 700 milj. ≈ 25,7",
+    "Chatterji ym. 2025, How People Use ChatGPT (NBER w34255)",
+  "Läppärin keskiteho toimistotyössä",
+    "90 % väli 6–12 W",
+    "Malmodinin kotitalousmittaukset; vahvistettu mittauksin 9–13 W (arXiv:2510.12566)",
+  "Toimistonäytön teho",
+    "ENERGY STAR -sertifioitujen 21,5–27 tuuman monitorien mitatut tehot päällä ollessa",
+    "U.S. EPA: ENERGY STAR Certified Displays (avoin data, data.energystar.gov)",
+  "Kahvinkeittimen lämpölevy",
+    "40–100 W, 30–40 min pannullista kohden",
+    "Topten (lämpölevy jopa 100 W); Which?-testien automaattiset sammutusajat",
+  "Kahvikupit töissä per työpäivä",
+    "keskimäärin 2",
+    "Oletus: suomalainen juo noin 9 kg kahvia vuodessa eli noin 3 kuppia päivässä (Yle), josta osa kotona",
+  "Työpäivän pituus",
+    "7,65 h",
+    "KVTES yleistyöaika 38 h 15 min viikossa"
+)
+
+knitr::kable(parametrit, col.names = c("Tekijä", "Arvo", "Lähde"))
+```
+
+Kolme oletusta on minun tekemiäni, ja kerron ne suoraan:
+
+1. **Viikoittainen käyttäjä käyttää tekoälyä keskimäärin 1,5 työpäivänä viikossa** ja kuukausittainen yhtenä päivänä kuukaudessa. Kyselyistä ei saa tätä tarkemmin.
+2. **Viestimäärät on otettu ChatGPT:n kuluttajakäytöstä.** Copilotin käyttömääriä ei ole julkaistu. Oletan kaikkien viikon viestien osuvan työpäiviin, mikä kasvattaa tulosta eikä pienennä sitä.
+3. **Kahvia juodaan töissä kaksi kuppia päivässä.** Valtakunnallinen keskiarvo on noin kolme kuppia, ja osa juodaan kotona.
+
+::: {.callout-tip}
+## Faktalaatikko: miksi tutkimusten arviot vaihtelevat satakertaisesti?
+
+Yhden tekoälykehotteen energiankulutukselle on esitetty arvioita 0,24 wattitunnista yli 20 wattituntiin. Ero ei johdu siitä, että joku laskisi väärin, vaan siitä, että mitataan eri asioita.
+
+- **Malli:** pieni malli vastaa murto-osalla suuren mallin energiasta.
+- **Vastauksen pituus:** jokainen tuotettu sana (tarkemmin *token*, sanan osa) maksaa energiaa. Pitkä vastaus kuluttaa enemmän.
+- **Päättely:** *päättelymallit* "ajattelevat ääneen" itselleen ennen vastausta. Microsoftin tutkijoiden mukaan 15 kertaa enemmän tokeneita nostaa energian noin 13-kertaiseksi.
+- **Mitä lasketaan mukaan:** Googlen luku sisältää näytönohjainten lisäksi palvelimet, joutokäyntikapasiteetin ja konesalin jäähdytyksen. Vanhemmat arviot tehtiin usein ilman mittausdataa.
+
+Googlen mukaan sen mediaanikehotteen energia putosi vuodessa 33-kertaisesti. Tämä on tärkeä muistutus: tekoälyn energiankulutus ei ole luonnonvakio vaan liikkuva maali.
+
+Meta-analyysia aiheesta ei vielä ole, joten käytän pääarviona Microsoft Researchin arviota, koska se raportoi mediaanin lisäksi vaihteluvälin. Googlen mitattua lukua käytän herkkyystarkastelussa.
+:::
+
+### Toimistonäytöt ENERGY STAR -rekisteristä
+
+Luonteva lähde olisi EU:n energiamerkintärekisteri **EPREL**, johon jokaisen EU:ssa myytävän energiamerkityn näytön valmistaja ilmoittaa laitteensa tehon. Rekisterin tiedot ovat julkisia, mutta koneluettavan rajapinnan avaimen saa vain allekirjoittamalla ilmoituksen sähköisellä leimalla tai digitaalisella allekirjoituksella. Avoin data, jonka saamiseksi pitää allekirjoittaa sopimus, ei ole kovin avointa.
+
+Käytin siksi Yhdysvaltain ympäristöviraston **ENERGY STAR** -rekisteriä, jonka saa ladattua ilman rekisteröitymistä. Siinä on jokaisen sertifioidun näytön mitattu teho päällä ollessa. Haku tehdään erillisellä skriptillä `R/tekoaly-sahko/energystar-fetch.R`.
+
+```{r}
+#| label: naytot
+
+naytot <- qd_read(here("data", "tekoaly-sahko", "energystar_toimistonaytot.qs2"))
+stopifnot(nrow(naytot) >= 300,
+          all(naytot$teho_w > 0),
+          all(between(naytot$tuuma, 21.5, 27)))
+
+naytot |>
+  summarise(malleja = n(),
+            mediaani_w = median(teho_w),
+            p10 = quantile(teho_w, 0.1),
+            p90 = quantile(teho_w, 0.9)) |>
+  knitr::kable(digits = 1, col.names = c("Malleja", "Mediaani (W)", "10. persentiili", "90. persentiili"))
+```
+
+Rekisterissä on kaksi rajoitetta. Ensinnäkin siinä on näyttömalleja, ei myytyjä kappaleita, joten jakauma kuvaa markkinoilla olevia vaihtoehtoja eikä sitä, mitä kuntien pöydillä tarkalleen on. Toiseksi ENERGY STAR -merkin saavat vain keskimääräistä energiatehokkaammat näytöt. Kuntien pöydillä on myös vanhempia ja tehottomampia näyttöjä, joten tämä aineisto **aliarvioi** näyttöjen kulutusta. Se on tämän vertailun kannalta varovainen valinta: todellisuudessa ero tekoälyn hyväksi on vielä suurempi.
+
+## Malli: miten jakaumat simuloitiin
+
+Laskin kulutuksen **Monte Carlo -simulaatiolla**. Menetelmä on yksinkertainen: luodaan tietokoneella `r fi_num(N_SIM, 1)` kuviteltua kunnan työntekijää, arvotaan jokaiselle tutkimusten ja tilastojen mukaiset ominaisuudet ja lasketaan kunkin päivittäinen sähkönkulutus. Kun kuviteltuja työntekijöitä on paljon, niiden kulutuksista muodostuu jakauma, joka kertoo sekä tyypillisen arvon että vaihtelun.
+
+Jokaiselle kuvitellulle työntekijälle arvotaan:
+
+1. **Käyttäjäryhmä** KT:n kyselyn osuuksilla (päivittäin, viikoittain ja niin edelleen).
+2. **Kehotteiden määrä päivässä.** Käytän *negatiivista binomijakaumaa*, koska se sallii sen, että useimmat kysyvät vähän ja jotkut todella paljon. Näin ihmiset todellisuudessakin käyttävät työkaluja.
+3. **Jokaisen kehotteen energia** *lognormaalijakaumasta*. Lognormaalijakauma sopii tilanteisiin, joissa arvo ei voi olla negatiivinen ja harvinaiset suuret arvot ovat mahdollisia. Jakauman parametrit on laskettu tutkimuksen mediaanista ja kvartiilivälistä.
+4. **Läppärin teho, näytön teho ja kahvikuppien määrä.** Kahvikupin energia lasketaan fysiikasta: veden lämmittämiseen tarvitaan 4 186 joulea kilogrammaa ja astetta kohti, ja tähän lisätään lämpölevyn kulutus.
+
+```{r}
+#| label: simulointi
+
+set.seed(SIEMEN)
+kehote_std  <- lnorm_median_iqr(0.34, 0.18, 0.67)
+kehote_paat <- lnorm_median_iqr(4.32, 4.32 * 0.18 / 0.34, 4.32 * 0.67 / 0.34)
+kehote_goog <- lnorm_median_iqr(0.24, 0.24 * 0.18 / 0.34, 0.24 * 0.67 / 0.34)
+
+osuudet_kunnat <- c(paivittain = .28, viikoittain = .41, kuukausittain = .13,
+                    kokeillut = .14, ei_koskaan = .04)
+stopifnot(abs(sum(osuudet_kunnat) - 1) < 1e-9)
+
+TYOPAIVA_H <- 38.25 / 5
+stopifnot(abs(TYOPAIVA_H - 7.65) < 1e-9)
+
+ai_nyt  <- sim_tekoaly(N_SIM, osuudet_kunnat, kehote_std)
+lappari <- sim_lappari(N_SIM, lnorm_from_90(6, 12), TYOPAIVA_H)
+naytto  <- sim_naytto(N_SIM, naytot$teho_w, TYOPAIVA_H)
+kahvi   <- sim_kahvi(N_SIM, kupit_lambda = 2)
+
+laitteet <- tibble(
+  laite = c(rep("Tekoäly (nykykäyttö)", N_SIM), rep("Kahvinkeitin", N_SIM),
+            rep("Läppäri", N_SIM), rep("Näyttö", N_SIM)),
+  wh = c(ai_nyt$wh, kahvi, lappari, naytto)
+) |>
+  mutate(laite = fct_relevel(laite, "Tekoäly (nykykäyttö)", "Kahvinkeitin", "Läppäri", "Näyttö"))
+
+stopifnot(nrow(laitteet) == 4 * N_SIM, !anyNA(laitteet$wh), all(laitteet$wh >= 0))
+
+yhteenveto <- laitteet |>
+  group_by(laite) |>
+  reframe(jakauma_yhteenveto(wh))
+
+yhteenveto |>
+  select(laite, keskiarvo, mediaani, p10, p90) |>
+  knitr::kable(digits = 1,
+               col.names = c("Laite", "Keskiarvo (Wh/pv)", "Mediaani", "10. persentiili", "90. persentiili"))
+```
+
+## Tulos: tekoäly häviää kahvinkeittimelle
+
+```{r}
+#| label: fig-laitteet
+#| fig-cap: "Yhden kunnan työntekijän päivittäinen sähkönkulutus laitteittain. Vaaka-akseli on logaritminen."
+
+laitteet |>
+  filter(wh > 0) |>
+  ggplot(aes(x = wh, y = fct_rev(laite), fill = laite)) +
+  stat_halfeye(.width = c(0.5, 0.9), point_interval = "median_qi",
+               normalize = "groups", slab_alpha = 0.8, show.legend = FALSE) +
+  scale_x_log10(labels = label_number(big.mark = " ", decimal.mark = ","),
+                breaks = c(0.1, 1, 10, 100, 1000)) +
+  scale_fill_manual(values = c("#C0392B", "#7F5539", "#2E86AB", "#5C946E")) +
+  labs(x = "Wattituntia työpäivässä (logaritminen asteikko)", y = NULL,
+       title = "Tekoäly vie työpäivässä vähemmän sähköä kuin yksi kahvikuppi",
+       subtitle = "Kunnan työntekijä, nykyinen käyttötaso (KT 2026). Piste = mediaani, paksu viiva = 50 %, ohut = 90 % työntekijöistä.",
+       caption = "Lähteet: Microsoft Research, KT, Chatterji ym. 2025, ENERGY STAR, Malmodin. Kuvassa vain tekoälyä käyttävät päivät (> 0 Wh).")
+```
+
+**Näin luet kuvan.** Jokainen "vuori" kuvaa yhtä laitetta. Mitä korkeampi vuori jossain kohdassa on, sitä useamman kuvitellun työntekijän kulutus osuu siihen kohtaan. Musta piste on mediaani eli keskimmäinen arvo: puolet kuluttaa vähemmän ja puolet enemmän. Paksu musta viiva näyttää, mihin keskimmäinen puolikas työntekijöistä sijoittuu, ja ohut viiva, mihin 90 prosenttia sijoittuu.
+
+Vaaka-akseli on **logaritminen**: jokainen pykälä oikealle tarkoittaa kymmenkertaista määrää (0,1 → 1 → 10 → 100). Tavallisella asteikolla tekoälyn vuori olisi niin lähellä nollaa, ettei sitä erottaisi.
+
+Tekoälyn vuori on kuvan ainoa, joka on leveä. Se kertoo, että käyttäjät eroavat toisistaan paljon. Keskimääräinen kunnan työntekijä käyttää tekoälyyn noin `r fi_num(mean(ai_nyt$wh))` wattituntia päivässä, mutta mediaani on vain `r fi_num(median(ai_nyt$wh), 0.01)` wattituntia, ja `r fi_pct(mean(ai_nyt$wh == 0), 1)` työntekijöistä ei käytä tekoälyä lainkaan tavallisena päivänä. Keskiarvo on suurempi kuin mediaani, koska harvat suurkäyttäjät vetävät keskiarvoa ylöspäin. Tämä on klassinen esimerkki siitä, miksi pelkkä keskiarvo johtaa harhaan.
+
+```{r}
+#| label: todennakoisyydet
+
+p_ai_yli <- tibble(
+  vertailu = c("kahvinkeitin", "läppäri", "näyttö"),
+  todennakoisyys = c(mean(ai_nyt$wh > kahvi), mean(ai_nyt$wh > lappari), mean(ai_nyt$wh > naytto))
+)
+stopifnot(all(between(p_ai_yli$todennakoisyys, 0, 1)))
+knitr::kable(p_ai_yli, digits = 4,
+             col.names = c("Tekoäly kuluttaa enemmän kuin...", "Todennäköisyys"))
+```
+
+Taulukko vastaa kysymykseen: jos valitaan satunnainen kunnan työntekijä ja satunnainen työpäivä, kuinka todennäköisesti tekoäly vie enemmän sähköä kuin kyseinen laite? Läppärin ja näytön kohdalla todennäköisyys on käytännössä nolla.
+
+### Miksi tässä ei ole p-arvoa
+
+Tilastollisessa testissä kysytään yleensä, voisiko havaittu ero syntyä pelkästä sattumasta. Simuloidussa aineistossa tämä kysymys on keinotekoinen: kun kuviteltuja työntekijöitä on 200 000, mikä tahansa ero on "tilastollisesti merkitsevä", vaikka se olisi mitätön. Siksi raportoin laitevertailussa *todennäköisyyden* ja *eron suuruuden* enkä p-arvoa. Oikea tilastollinen testi tehdään alempana todelliselle kyselyaineistolle.
+
+## Humppila: neljä lisenssiä vuoden ajan
+
+```{r}
+#| label: humppila
+
+set.seed(SIEMEN + 1)
+TYOPAIVAT_V <- 225 # noin 251 arkipäivää miinus loma ja arkipyhät
+LISENSSIT <- 4
+
+humppila_ai <- sim_tekoaly(N_SIM, osuudet_kunnat, kehote_std, pakota_luokka = "paivittain")$wh
+stopifnot(length(humppila_ai) == N_SIM)
+
+# Vuosikulutus: neljän käyttäjän päivien summa vuoden ajalta, jakauma simuloiden
+vuosi_sim <- function(paiva_wh, n_hlo, n_pv, kierroksia = 4000) {
+  replicate(kierroksia, sum(sample(paiva_wh, n_hlo * n_pv, replace = TRUE))) / 1000
+}
+h_ai_kwh <- vuosi_sim(humppila_ai, LISENSSIT, TYOPAIVAT_V)
+h_tyopiste_kwh <- vuosi_sim(lappari + naytto + kahvi, 2, TYOPAIVAT_V)
+
+humppila <- tibble(
+  kohde = c("4 Copilot-lisenssiä, päivittäinen käyttö",
+            "2 lakkautetun viran työpiste (läppäri, näyttö, kahvi)"),
+  mediaani_kwh = c(median(h_ai_kwh), median(h_tyopiste_kwh)),
+  ala_90 = c(quantile(h_ai_kwh, .05), quantile(h_tyopiste_kwh, .05)),
+  yla_90 = c(quantile(h_ai_kwh, .95), quantile(h_tyopiste_kwh, .95))
+)
+stopifnot(all(humppila$mediaani_kwh > 0))
+knitr::kable(humppila, digits = 1,
+             col.names = c("Kohde", "Mediaani kWh/vuosi", "90 % väli, alaraja", "90 % väli, yläraja"))
+
+suhde <- median(h_tyopiste_kwh) / median(h_ai_kwh)
+naytto_kk_kwh <- median(naytto) * 21 / 1000
+```
+
+Oletin tässä tarkoituksella, että kaikki neljä lisenssinhaltijaa käyttävät tekoälyä **päivittäin**, vaikka tarkastuksen mukaan käyttö on "hyvin alkuvaiheessa". Tämä on yläkanttiin laskettu arvio.
+
+Silti neljän lisenssin vuosikulutus on noin `r fi_num(median(h_ai_kwh))` kilowattituntia. Tyypillinen toimistonäyttö kuluttaa saman määrän noin `r fi_num(median(h_ai_kwh) / naytto_kk_kwh)` kuukaudessa.
+
+### Counterfactual: entä jos virkoja ei olisi lakkautettu?
+
+Counterfactual-tarkastelussa kysytään, mitä olisi tapahtunut toisenlaisessa maailmassa. Tässä vertailen kahta maailmaa:
+
+- **Toteutunut maailma:** kaksi virkaa lakkautettiin ja tekoälyä käytetään neljällä lisenssillä.
+- **Vaihtoehtoinen maailma:** virat olisivat jääneet, eikä tekoälyä otettaisi käyttöön.
+
+Pelkästään kahden työpisteen läppärit, näytöt ja kahvit kuluttavat noin `r fi_num(suhde, 1)` kertaa enemmän sähköä kuin neljän lisenssin tekoälykäyttö. Työmatkat, toimistotilan lämmitys ja valaistus jäävät tämän laskelman ulkopuolelle, joten todellinen ero on vielä suurempi.
+
+En väitä tällä, että virkojen lakkauttaminen olisi ollut oikein tai väärin. Se on poliittinen ja hallinnollinen kysymys, jota sähkönkulutus ei ratkaise. Väitän vain, että jos ympäristövaikutuksia arvioidaan, arvio pitää tehdä koko muutokselle eikä pelkälle tekoälylle.
+
+## Milloin "huomattava" pitää paikkansa? Neljä skenaariota
+
+Apulaisoikeusasiamiehen huoli ei ole perusteeton, jos katsotaan tulevaisuuteen. Kunnassa itsekin nähtiin tekoälyagentit haastavina. Vertaan neljää skenaariota yhden päivittäisen käyttäjän näkökulmasta:
+
+1. **Nykykäyttö:** tavallinen kielimalli, tavallinen määrä kehotteita.
+2. **Googlen tehokkuus:** sama käyttö, mutta Googlen mittaama tehokkuus.
+3. **Päättelymallit:** sama määrä kehotteita, mutta jokainen vastaus "ajattelee" pitkään.
+4. **Agentit:** päättelymalli, joka tekee itsenäisesti kymmenkertaisen määrän pyyntöjä (esimerkiksi hakee tietoa, kirjoittaa, tarkistaa ja korjaa). Kymmenkertaisuus on stressitesti eikä mitattu luku.
+
+```{r}
+#| label: skenaariot
+
+set.seed(SIEMEN + 2)
+skenaariot <- list(
+  "1. Nykykäyttö"     = list(kehote = kehote_std,  kerroin = 1),
+  "2. Googlen tehokkuus" = list(kehote = kehote_goog, kerroin = 1),
+  "3. Päättelymallit" = list(kehote = kehote_paat, kerroin = 1),
+  "4. Agentit (10× pyynnöt)" = list(kehote = kehote_paat, kerroin = 10)
+)
+
+sken <- imap(skenaariot, \(s, nimi) {
+  tibble(skenaario = nimi,
+         wh = sim_tekoaly(N_SIM, osuudet_kunnat, s$kehote, kerroin = s$kerroin,
+                          pakota_luokka = "paivittain")$wh)
+}) |> list_rbind() |>
+  mutate(skenaario = fct_inorder(skenaario))
+
+stopifnot(nlevels(sken$skenaario) == 4, !anyNA(sken$wh))
+
+sken_taulu <- sken |>
+  group_by(skenaario) |>
+  summarise(mediaani = median(wh), keskiarvo = mean(wh),
+            p90 = quantile(wh, .9),
+            p_yli_lappari = mean(wh > sample(lappari, n(), replace = TRUE)),
+            .groups = "drop")
+knitr::kable(sken_taulu, digits = c(0, 1, 1, 1, 3),
+             col.names = c("Skenaario", "Mediaani Wh/pv", "Keskiarvo", "90. persentiili",
+                           "P(enemmän kuin läppäri)"))
+```
+
+```{r}
+#| label: fig-skenaariot
+#| fig-cap: "Päivittäisen tekoälykäyttäjän sähkönkulutus neljässä skenaariossa verrattuna toimistolaitteisiin."
+
+viitteet <- tibble(
+  laite = c("Kahvi (2 kuppia)", "Läppäri", "Näyttö"),
+  wh = c(median(kahvi), median(lappari), median(naytto))
+)
+
+sken |>
+  filter(wh > 0) |>
+  ggplot(aes(x = wh, y = fct_rev(skenaario))) +
+  stat_halfeye(.width = c(0.5, 0.9), fill = "#C0392B", slab_alpha = 0.7,
+               normalize = "groups") +
+  geom_vline(data = viitteet, aes(xintercept = wh), linetype = "dashed", colour = "grey30") +
+  geom_text(data = viitteet, aes(x = wh, y = 4.6, label = laite),
+            inherit.aes = FALSE, angle = 90, hjust = 1, vjust = -0.4, size = 3.5) +
+  scale_x_log10(labels = label_number(big.mark = " ", decimal.mark = ","),
+                breaks = c(0.1, 1, 10, 100, 1000, 10000)) +
+  labs(x = "Wattituntia työpäivässä (logaritminen asteikko)", y = NULL,
+       title = "Agentit ja päättelymallit muuttavat kuvan",
+       subtitle = "Päivittäinen käyttäjä. Katkoviivat: toimistolaitteiden mediaanikulutus.")
+```
+
+**Näin luet kuvan.** Punaiset vuoret ovat skenaarioita, katkoviivat vertailulaitteiden tyypillinen kulutus. Kun vuori siirtyy katkoviivan oikealle puolelle, tekoäly kuluttaa enemmän kuin kyseinen laite.
+
+Nykykäytössä ja Googlen tehokkuudella päivittäinenkin käyttäjä jää kauas kahvinkeittimen vasemmalle puolelle. Päättelymalleilla käyttäjä kuluttaa jo kahvin verran. **Agenttiskenaariossa** tyypillinen käyttäjä ohittaa läppärin ja näytön. Tässä kohdassa sana "huomattava" alkaa pitää paikkansa.
+
+Johtopäätös on tärkeä päättäjille: **ympäristövaikutusten kannalta ratkaisevaa ei ole se, käytetäänkö tekoälyä, vaan millaista tekoälyä ja kuinka paljon.** Sama Copilot-lisenssi voi kuluttaa kymmenesosan kahvikupista tai enemmän kuin työpiste, riippuen käytetystä mallista ja käyttötavasta.
+
+### Koko kunta-ala
+
+```{r}
+#| label: kunta-ala
+
+per_1000 <- tibble(
+  kohde = c("Tekoäly (nykykäyttö)", "Kahvinkeittimet", "Läppärit", "Näytöt"),
+  mwh_vuosi = c(mean(ai_nyt$wh), mean(kahvi), mean(lappari), mean(naytto)) *
+    TYOPAIVAT_V * 1000 / 1e6
+)
+knitr::kable(per_1000, digits = 2,
+             col.names = c("Kohde", "MWh vuodessa 1 000 työntekijää kohden"))
+```
+
+Tuhannen kunnan työntekijän tekoälyn käyttö kuluttaa nykytasolla vuodessa noin `r fi_num(per_1000$mwh_vuosi[1], 0.01)` megawattituntia. Saman joukon kahvinkeittimet kuluttavat noin `r fi_num(per_1000$mwh_vuosi[2] / per_1000$mwh_vuosi[1], 1)`-kertaisesti. (Megawattitunti on tuhat kilowattituntia.)
+
+## Herkkyystarkastelu: kestääkö tulos oletusten muuttamisen?
+
+Suurin epävarmuus liittyy kahteen asiaan: kuinka monta kehotetta kunnan työntekijät oikeasti lähettävät ja kuinka paljon yksi kehote kuluttaa. Copilotin käyttömääriä ei ole julkaistu, joten venytän viestimäärää puolikkaasta viisinkertaiseen ja vaihdan kehotteen energian Microsoftin arviosta Googlen mittaamaan lukuun.
+
+```{r}
+#| label: herkkyys
+
+kuppi_wh <- mean(kahvi) / 2 # sama kuin tiivistelmässä; tarvitaan interaktiivisessa ajossa
+stopifnot(kuppi_wh > 0)
+set.seed(SIEMEN + 3)
+herkkyys <- expand_grid(
+  viestikerroin = c(0.5, 1, 2, 5),
+  kehote_lahde = c("Microsoft 0,34 Wh", "Google 0,24 Wh")
+) |>
+  mutate(keskiarvo_wh = map2_dbl(viestikerroin, kehote_lahde, \(k, l) {
+    keh <- if (startsWith(l, "Microsoft")) kehote_std else kehote_goog
+    mean(sim_tekoaly(50000, osuudet_kunnat, keh, kerroin = k)$wh)
+  }),
+  osuus_kahvikupista = keskiarvo_wh / kuppi_wh)
+stopifnot(nrow(herkkyys) == 8, all(herkkyys$keskiarvo_wh > 0))
+
+knitr::kable(herkkyys, digits = 2,
+             col.names = c("Viestimäärän kerroin", "Kehotteen energia",
+                           "Keskimääräinen Wh/pv", "Osuus yhdestä kahvikupista"))
+
+tasapisteen_kerroin <- kuppi_wh / mean(ai_nyt$wh)
+```
+
+Vaikka kunnan työntekijät lähettäisivät viisi kertaa enemmän kehotteita kuin ChatGPT:n keskimääräinen aktiivinen käyttäjä, tekoäly veisi keskimäärin vähemmän sähköä kuin yksi kahvikuppi päivässä. Viestimäärän pitäisi olla noin `r fi_num(tasapisteen_kerroin, 1)`-kertainen, jotta keskimääräisen työntekijän tekoälykulutus vastaisi yhtä kahvikuppia. Johtopäätös kestää siis oletusten venyttämisen tavallisilla kielimalleilla. Päättelymallit ja agentit ovat eri asia, kuten skenaariot osoittivat.
+
+Tein myös kaksi muuta tarkistusta, jotka eivät muuttaneet keskiarvoa: viikoittaisten käyttäjien käyttöpäivien määrän ja sen, kuinka vinosti kehotteet jakautuvat ihmisten kesken. Kumpikin muuttaa vain sitä, *ketkä* kuluttavat, ei sitä, *kuinka paljon* keskimäärin kulutetaan, koska viestien kokonaismäärä on kiinnitetty tutkimuksen lukuun.
+
+## Tilastollinen testi: eroavatko kunnat hyvinvointialueista?
+
+Testaan oikealla kyselyaineistolla, eroaako tekoälyn käyttötiheys kuntien, hyvinvointialueiden ja yritysten välillä. KT:n raportti antaa osuudet prosentteina, joten muunsin ne lukumääriksi vastaajamäärien avulla. Pyöristyksen takia lukumäärät voivat poiketa alkuperäisistä yhdellä tai kahdella.
+
+```{r}
+#| label: testi
+
+set.seed(SIEMEN + 4)
+kt <- tribble(
+  ~ryhma,               ~n,  ~paivittain, ~viikoittain, ~kuukausittain, ~kokeillut, ~ei_koskaan,
+  "Kunnat",            380,  .28,          .41,          .13,            .14,        .04,
+  "Hyvinvointialueet",  67,  .43,          .36,          .08,            .13,        .00,
+  "Yritykset",         115,  .30,          .46,          .10,            .12,        .02
+)
+stopifnot(all(abs(rowSums(select(kt, paivittain:ei_koskaan)) - 1) < 0.015))
+
+kt_lkm <- kt |>
+  mutate(across(paivittain:ei_koskaan, \(x) round(x * n)))
+taulu <- as.matrix(select(kt_lkm, paivittain:ei_koskaan))
+rownames(taulu) <- kt_lkm$ryhma
+print(taulu)
+
+testi <- chisq.test(taulu, simulate.p.value = TRUE, B = 1e5)
+cramer_v <- sqrt(unname(testi$statistic) / (sum(taulu) * (min(dim(taulu)) - 1)))
+
+# Bayesilainen vertailu päivittäisten käyttäjien osuudesta
+# Beta(1,1)-priori, eli kaikki osuudet ovat etukäteen yhtä uskottavia
+d_kunta <- rbeta(1e5, 1 + taulu["Kunnat", "paivittain"], 1 + sum(taulu["Kunnat", ]) - taulu["Kunnat", "paivittain"])
+d_hva   <- rbeta(1e5, 1 + taulu["Hyvinvointialueet", "paivittain"],
+                 1 + sum(taulu["Hyvinvointialueet", ]) - taulu["Hyvinvointialueet", "paivittain"])
+ero <- d_hva - d_kunta
+
+tulokset_testi <- tibble(
+  mittari = c("Khiin neliö -testisuure", "p-arvo (simuloitu, 100 000 toistoa)", "Cramérin V (efektikoko)",
+              "Ero päivittäiskäyttäjissä, hyvinvointialueet miinus kunnat (mediaani, %-yks.)",
+              "95 % uskottavuusväli, alaraja", "95 % uskottavuusväli, yläraja",
+              "P(hyvinvointialueilla enemmän päivittäiskäyttäjiä)"),
+  arvo = c(unname(testi$statistic), testi$p.value, cramer_v,
+           100 * median(ero), 100 * quantile(ero, .025), 100 * quantile(ero, .975), mean(ero > 0))
+)
+knitr::kable(tulokset_testi, digits = 3, col.names = c("Mittari", "Arvo"))
+```
+
+**Miksi valitsin nämä testit?**
+
+- **Khiin neliö -testi** sopii, kun halutaan tietää, jakautuvatko vastaukset ryhmissä eri tavoin. Se vertaa havaittuja lukumääriä siihen, mitä odottaisi, jos ryhmien välillä ei olisi eroa.
+- Käytin **simuloitua p-arvoa**, koska osa soluista on pieniä (hyvinvointialueilla "ei koskaan" on nolla). Tavallinen laskukaava olisi silloin epätarkka.
+- **Cramérin V** kertoo eron *suuruuden* asteikolla nollasta yhteen. Arvo alle 0,1 tarkoittaa pientä eroa. P-arvo kertoo vain, onko ero todennäköisesti todellinen, ei sitä, onko se merkittävä.
+- **Bayesilainen vertailu** vastaa kysymykseen, jota päättäjä oikeasti kysyy: kuinka todennäköisesti hyvinvointialueilla on enemmän päivittäisiä käyttäjiä kuin kunnissa, ja kuinka suuri ero on.
+
+Tulkinta kahdessa osassa:
+
+- **Koko käyttötiheyden jakauma** (päivittäin, viikoittain ja niin edelleen) ei eroa ryhmien välillä tilastollisesti merkitsevästi tavanomaisella viiden prosentin rajalla: p-arvo on `r fi_num(testi$p.value, 0.001)`. Cramérin V on `r fi_num(cramer_v, 0.01)`, mikä tarkoittaa pientä eroa.
+- **Päivittäisten käyttäjien osuus** on hyvinvointialueilla `r fi_num(100 * median(ero), 1)` prosenttiyksikköä suurempi kuin kunnissa, ja ero on positiivinen `r fi_pct(mean(ero > 0), 0.1)` todennäköisyydellä. Hyvinvointialueiden vastaajia on vain 67, mikä näkyy uskottavuusvälin leveytenä (`r fi_num(100 * quantile(ero, .025), 1)`–`r fi_num(100 * quantile(ero, .975), 1)` prosenttiyksikköä).
+
+Nämä kaksi tulosta eivät ole ristiriidassa. Kokonaistesti kysyy, poikkeaako *mikään* osa jakaumasta, ja se laimentaa yksittäisen eron viiden luokan joukkoon. Päivittäisten käyttäjien vertailu on tarkempi kysymys. Se kannattaa silti esittää varovasti, koska valitsin sen kuvaajasta nähtyäni, ja jälkikäteen valittu vertailu löytää eroja helpommin kuin etukäteen päätetty. Energian kannalta ero on joka tapauksessa pieni: vaikka kaikki kuntien työntekijät käyttäisivät tekoälyä hyvinvointialueiden tahdilla, keskimääräinen kulutus pysyisi muutamassa wattitunnissa päivässä.
+
+::: {.callout-caution}
+## Kyselyn rajoitteet
+
+KT:n kyselyyn vastanneet ovat todennäköisesti keskimääräistä kiinnostuneempia tekoälystä, ja vastaajista suuri osa on henkilöstöhallinnon ammattilaisia ja asiantuntijoita. Koko kunta-alan työntekijöistä (opettajat, siivoojat, ruokapalvelut) tekoälyn käyttäjiä on luultavasti vähemmän. Tämä tarkoittaa, että laskelmani yliarvioi todennäköisemmin kuin aliarvioi kulutusta.
+:::
+
+## Kriittinen tekninen tarkastelu ratkaisusta
+
+Ratkaisu on oikeudellisena asiakirjana huolellinen. Teknisesti siinä on kuitenkin kuusi kohtaa, jotka kannattaa sanoa ääneen, koska ratkaisuja luetaan kunnissa ohjeina.
+
+**1. "Datan käyttö aiheuttaa sähkönkulutusta" on epätarkka kuvaus.** Sähköä ei kuluta data vaan laskenta. Jokainen vastaus lasketaan konesalin näytönohjaimilla, ja kulutus riippuu mallin koosta ja vastauksen pituudesta. Erottelu on tärkeä, koska se kertoo, mihin voi vaikuttaa: mallin valintaan ja käyttötapaan, ei tallennetun datan määrään.
+
+**2. "Huomattava" ilman suuruusluokkaa ei ohjaa toimintaa.** Edellä laskettu nykykäyttö on kymmenesosa kahvikupista päivässä. Jos ympäristöarviointia suositellaan, kunnalle pitäisi kertoa myös, mihin kulutusta verrataan. Muuten pieni kunta voi käyttää ympäristöarviointiin enemmän työtunteja kuin arvioitava asia on merkittävä.
+
+**3. Arvioinnin tarvitsema data on jo olemassa.** Microsoft 365:n hallintakeskuksessa on Copilotin käyttöraportit. Käyttömäärä kerrottuna julkaistulla kehotekohtaisella energiankulutuksella antaa suuruusluokan tunnissa. En löytänyt Microsoftin julkaisemaa kehotekohtaista lukua juuri Copilotille, joten kunta joutuu nojaamaan tutkimuskirjallisuuteen, kuten tässä kirjoituksessa. Tämä on kohta, jossa julkisen sektorin kannattaisi vaatia toimittajalta läpinäkyvyyttä.
+
+**4. "Suljettu ympäristö" ei tarkoita, että laskenta tapahtuu kunnassa.** Tarkastuspöytäkirjassa Copilot kuvataan suljetussa ympäristössä toimivaksi. Tietosuojan kannalta tämä tarkoittaa organisaation tietojen rajaamista. Laskenta tapahtuu silti toimittajan konesaleissa, joten kunta ei voi mitata sähkönkulutusta itse. Ympäristöarviointi on siksi aina arvio toimittajan tiedoista, ei mittaus.
+
+**5. Todellinen energiariski on agenteissa, ja kunta tunnisti sen itse.** Tarkastuksella kunta kertoi pitävänsä agenttien käyttöä vaikeana, koska ne vaatisivat tarkkaa valvontaa. Skenaariolaskelma osoittaa, että agentit ovat myös energian kannalta se kohta, jossa kulutus moninkertaistuu. Valvonta ja energia kulkevat tässä käsi kädessä: mitä itsenäisemmin järjestelmä toimii, sitä enemmän se laskee.
+
+**6. Virkamiesten oikeusturvaan on tekninen ratkaisu.** Kunta toi esiin, miten viranhaltija voi osoittaa varmistuneensa tekoälyn avulla valmistellun asian sisällöstä. Tämä on hyvä huomio. Teknisesti sen voi ratkaista tallentamalla kehotteet, tekoälyn vastaukset ja viranhaltijan muokkaukset versioina, jolloin jälkikäteen näkyy, mitä ihminen muutti. Microsoft 365:ssä tähän on lokitusominaisuuksia, mutta niiden käyttöönotto ja säilytysajat ovat kunnan päätettävissä.
+
+::: {.callout-note}
+## Faktalaatikko: miksi tekoäly ei saa tehdä viranomaispäätöksiä?
+
+Apulaisoikeusasiamies totesi, että lainsäädäntö ei tällä hetkellä lähtökohtaisesti mahdollista automaattista päätöksentekoa julkishallinnossa tekoälyllä. Hallintolain automaattista ratkaisemista koskeva sääntely edellyttää, että ratkaisu perustuu ennalta määriteltyihin sääntöihin, joiden toiminta voidaan selvittää. Generatiivinen tekoäly tuottaa vastauksensa todennäköisyyksien perusteella, eikä samaan kysymykseen tule aina samaa vastausta. Siksi se sopii valmistelun apuvälineeksi mutta ei päätöksentekijäksi. Virkavastuu säilyy aina ihmisellä.
+:::
+
+## Rajoitteet
+
+- **Koulutuksen energia puuttuu.** Laskin vain tekoälyn käytön (inferenssi), en mallin kouluttamista. Koulutuksen energia on suuri mutta jakautuu miljardeille käyttäjille, joten sen osuus yhden kunnan käytöstä on pieni. Laitteiden valmistuksen päästöt puuttuvat myös läppäreiltä ja näytöiltä.
+- **Copilotin omia lukuja ei ole.** Käytin yleisiä tutkimusarvioita suurille kielimalleille.
+- **Viestimäärät ovat kuluttajakäytöstä.** Työkäyttö voi olla erilaista.
+- **Näyttöjen data on malleista, ei kappaleista.** Moni työskentelee kahdella näytöllä, mikä kasvattaisi vertailulaitteiden kulutusta entisestään.
+- **Sähkö ei ole sama asia kuin päästöt.** Päästöt riippuvat konesalin sähkön tuotantotavasta, ja konesalit voivat sijaita eri maissa kuin kunta.
+
+## Mitä tästä seuraa päättäjälle
+
+1. **Tekoälyn nykykäyttö ei ole kunnan energiakysymys.** Jos kunta haluaa säästää sähköä toimistotyössä, näyttöjen hankintakriteerit ja kahvinkeittimien lämpölevyt ovat tehokkaampia keinoja.
+2. **Ympäristöarvio kannattaa tehdä kevyesti ja kerran,** käyttömäärien ja julkaistujen kehotekohtaisten lukujen avulla. Arvio päivitetään, kun käyttötapa muuttuu.
+3. **Raja kannattaa vetää agentteihin ja päättelymalleihin.** Ennen niiden käyttöönottoa kunnan kannattaa arvioida sekä valvonta että energia.
+4. **Hankinnoissa voi vaatia läpinäkyvyyttä.** Julkinen sektori on suuri ostaja. Se voi edellyttää toimittajilta kehotekohtaisia energialukuja samalla tavalla kuin näytöiltä edellytetään energiamerkintää.
+
+## Miten tätä voi hyödyntää yrityksessä
+
+Tekoälyn sähkönkulutus on hyvä esimerkki asiasta, jossa julkinen keskustelu käy pistearvoilla ("tekoäly kuluttaa paljon") ja päätökset pitäisi tehdä jakaumilla. Sama ajattelutapa toimii yrityksissä yllättävän monessa paikassa:
+
+- **CSRD- ja ESRS-raportointi.** Raportoivien yritysten pitää kertoa päästöistään, ja tekoälyn käyttö kuuluu hankitun palvelun päästöihin (scope 3). Tällä menetelmällä tekoälyn osuuden saa arvioitua vaihteluväleineen ilman, että toimittaja kertoo lukuja.
+- **Tekoälytoimittajan kilpailutus.** Pyydä tarjouksiin kehotekohtainen energia ja vertaa toimittajia samalla simulaatiolla omaan käyttöprofiiliisi. Halvin lisenssi ei ole välttämättä edullisin, jos se ohjaa raskaisiin malleihin.
+- **Agenttien business case.** Ennen agenttien käyttöönottoa voi laskea, mitä kymmenkertainen pyyntömäärä tarkoittaa kustannuksina, energiana ja valvontatyönä. Agentin hyöty pitää olla suurempi kuin sen piilokustannukset.
+- **Energiarekisterit hankintojen työkaluna.** EU:n EPREL-rekisteri sisältää kaikkien energiamerkittyjen laitteiden tiedot, ja ENERGY STAR -rekisterin saa ladattua vapaasti. Näyttö-, valaistus- ja kodinkonehankinnoissa niiden avulla voi laskea koko laitekannan elinkaarikulutuksen ennen ostopäätöstä. Jos yritys hakee EPRELin rajapinta-avaimen kerran, sama data palvelee kaikkia tulevia hankintoja.
+- **Viestintä henkilöstölle.** Moni työntekijä kokee syyllisyyttä tekoälyn käytöstä ympäristösyistä. Kahvikuppivertailu on helppo tapa kertoa, missä suuruusluokassa liikutaan, ja ohjata huomio oikeisiin asioihin.
+- **Muutosten kokonaisvaikutus.** Humppilan counterfactual opettaa, että muutoksen vaikutus pitää laskea koko muutokselle. Jos yritys automatisoi prosessin, vertaa koko vanhaa prosessia koko uuteen prosessiin äläkä vain uuden työkalun kulutusta nollaan.
+
+Jos haluat arvioida oman organisaatiosi tekoälyn käytön kustannukset, energian tai riskit jakaumina eikä arvauksina, [varaa aika keskusteluun](https://www.kristianvepsalainen.com).
+
+## Lähteet
+
+- Eduskunnan apulaisoikeusasiamies: [Tarkastus: Humppilan kunta, tekoälyn käyttö kunnallisessa viranomaistoiminnassa 26.10.2026, EOAK/7936/2026](https://www.finlex.fi/fi/viranomaiset/eduskunnan-oikeusasiamies/2026/7936).
+- Microsoft Research: [Energy Use of AI Inference: Efficiency Pathways and Test-Time Compute](https://microsoft.com/en-us/research/publication/energy-use-of-ai-inference-efficiency-pathways-and-test-time-compute).
+- Elsworth ym. 2025: [Measuring the environmental impact of delivering AI at Google Scale](https://arxiv.org/abs/2508.15734v1).
+- Epoch AI 2025: [How much energy does ChatGPT use?](https://epoch.ai/blog/how-much-energy-does-chatgpt-use)
+- Chatterji ym. 2025: [How People Use ChatGPT](https://www.nber.org/papers/w34255), NBER Working Paper 34255.
+- Kunta- ja hyvinvointialuetyönantajat KT: [Kunta- ja hyvinvointialan tekoälykysely 2026](https://www.kt.fi/sites/default/files/media/document/Kunta-%20ja%20hyvinvointialan%20teko%C3%A4lykysely%202026.pdf).
+- [Power Assumptions Matter: Evaluating End-user Laptop Energy Models](https://arxiv.org/pdf/2510.12566), arXiv:2510.12566 (sisältää Malmodinin mittaustulosten vertailun).
+- Topten: [Efficient Coffee Machines and Policy](https://storage.topten.eu/source/files/EEDAL22_Gross_Efficient_Coffee_Machines_and_Policy.pdf), EEDAL 2022.
+- Which?: [Filter coffee machine tests](https://www.which.co.uk/reviews/filter-coffee-machines/article/guides).
+- Yle: [Suomalaisten kahvinkulutus](https://yle.fi/a/74-20055812).
+- U.S. EPA: [ENERGY STAR Certified Displays](https://catalog.data.gov/dataset/energy-star-certified-displays).
+- EU:n energiamerkintärekisteri [EPREL](https://eprel.ec.europa.eu) ja [rajapinta-avaimen hakuohje](https://eprel.ec.europa.eu/screen/requestpublicapikey).
+- Verkkouutiset: [HS: Tekoäly korvasi kunnassa useita virkamiehiä](https://www.verkkouutiset.fi/a/hs-tekoaly-korvasi-kunnassa-useita-virkamiehia/).

@@ -61,6 +61,7 @@ Thumbs.db
 /data/hilma/index_months
 /data/hilma/tutkihankintoja/raw
 /data/talvi/raw
+/data/peltipoliisi/cache_talvi/
 
 
 # Quarto build outputs
@@ -72,3 +73,6 @@ _site/
 .quarto/
 blog-listing.json
 blog.feed-full-staged
+.Rproj.user
+.httr-oauth
+.quarto

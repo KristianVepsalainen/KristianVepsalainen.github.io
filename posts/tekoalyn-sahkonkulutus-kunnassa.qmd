@@ -4,7 +4,6 @@ description: "Apulaisoikeusasiamies kutsui tekoälyn sähkönkulutusta huomattav
 author: "Kristian Vepsäläinen"
 date: "2026-12-15"
 categories: [tekoäly, julkinen hallinto, energia, avoin data, counterfactual]
-draft: true
 lang: fi
 format:
   html:

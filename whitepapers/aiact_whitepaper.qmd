@@ -1,0 +1,554 @@
+---
+title: "What Changed in the AI Act, and What Only Looked Like It"
+subtitle: "One regulation, two expressions, and the key that decides what you can see"
+author: "Kristian Vepsäläinen"
+date: today
+date-format: "D MMMM YYYY"
+abstract: |
+  Regulation (EU) 2026/1744, the Digital Omnibus on AI, amended the EU AI Act
+  on 8 July 2026. Working only from the Publications Office's own
+  machine-readable texts, this paper rebuilds the Act's obligation register on
+  both sides of that amendment and asks which obligations actually moved.
+  Sixty obligations had their text changed. One hundred and five had their text
+  left alone and their application date moved by sixteen months. The split
+  falls unevenly: of the obligations that bind providers and deployers, four
+  changed wording and sixty-eight changed deadline, while for supervisory
+  authorities the ratio is reversed. The paper also shows why none of this is
+  visible unless a provision is identified by the ELI work plus its structural
+  path, and scores that choice against the Publications Office's own amendment
+  markers, where it reaches precision 1.00 and recall 1.00.
+keywords:
+  - EU AI Act
+  - legal data
+  - regulatory change management
+  - document identity
+  - ELI
+  - Formex
+format:
+  html:
+    toc: true
+    toc-title: "On this page"
+    code-fold: true
+    code-summary: "Show code"
+    fig-width: 9
+    fig-height: 5.5
+    fig-dpi: 150
+execute:
+  warning: false
+  message: false
+---
+
+::: {.callout-note}
+A PDF version and the full source, including the pipeline that produces every
+number below, are available alongside this page. The analysis is reproducible
+from the European Union's Cellar repository with the `eurlex` R package and
+the scripts in the repository.
+:::
+
+```{r setup}
+#| include: false
+# here() resolves from the project root, so this works whether Quarto
+# executes the document in its own folder or in the site root.
+ROOT <- here::here("whitepapers", "data", "aiact")
+suppressPackageStartupMessages({
+  library(dplyr); library(stringr); library(purrr); library(tidyr)
+  library(readr); library(ggplot2); library(knitr)
+})
+
+register <- readRDS(file.path(ROOT, "register.rds"))
+diff     <- readRDS(file.path(ROOT, "diff.rds"))
+markers  <- readRDS(file.path(ROOT, "markers.rds"))
+prov_orig <- readRDS(file.path(ROOT, "prov_orig.rds"))
+prov_cons <- readRDS(file.path(ROOT, "prov_cons.rds"))
+expressions <- read_csv(file.path(ROOT, "expressions.csv"),
+                        show_col_types = FALSE)
+
+COL_BEFORE <- "#257de0"; COL_AFTER <- "#f47230"
+
+base_theme <- theme_minimal(base_size = 11) +
+  theme(panel.grid.minor = element_blank(),
+        panel.grid.major.x = element_blank(),
+        axis.ticks = element_blank(),
+        legend.position = "top", legend.title = element_blank(),
+        plot.title.position = "plot",
+        plot.caption = element_text(colour = "grey40", hjust = 0, size = 9),
+        plot.caption.position = "plot")
+
+n_moved   <- sum(register$date_moved == "yes")
+n_textch  <- sum(register$change_from_2024_text != "unchanged")
+n_oper    <- sum(register$addressee_class == "operator")
+n_oper_mv <- sum(register$date_moved == "yes" & register$addressee_class == "operator")
+```
+
+## Introduction
+
+A compliance register is a claim about the law. It says that a given duty
+exists, that it falls on a given party, and that it applies from a given date.
+When the law changes, every one of those claims has to be rechecked, and the
+expensive failure is not the one that shows up as an error. It is the register
+that keeps answering confidently after the answer has changed.
+
+The EU AI Act gives an unusually clean opportunity to measure this. It was
+adopted as Regulation (EU) 2024/1689 and amended once, by Regulation (EU)
+2026/1744, the Digital Omnibus on AI. So there are exactly two consolidated
+expressions of the same work, and the Publications Office publishes both in a
+structured format along with its own markers showing which passages the
+amendment touched. That makes it possible to rebuild the register twice and to
+check the result against a ground truth that this analysis did not produce.
+
+The question this paper asks is the operational one: when the Digital Omnibus
+amended the AI Act, which obligations actually moved, and would a register
+built the obvious way have seen it?
+
+### What data is available
+
+```{r}
+#| label: tbl-expressions
+expressions |>
+  rename(`Consolidated CELEX` = consCelex, `Consolidation date` = consDate) |>
+  kable()
+```
+
+Those two rows come from a SPARQL query against Cellar, and finding them is the
+first thing any change feed has to do. The query is in the data access section
+below. One detail in it is worth stating early, because it is the kind of trap
+that produces a confident wrong answer rather than an error: the property that
+links a consolidated text to what it consolidates points at *every* legal
+resource the text incorporates. The AI Act amends nine other acts, so without a
+filter the same query also returns consolidated versions of Directive (EU)
+2020/1828 and others, which are consolidations of those acts and not of this
+one.
+
+## Data
+
+Three documents, fetched from Cellar by CELEX identifier in Formex 4: the
+original act, the consolidated text of 27 July 2026, and the amending act.
+Formex marks articles, paragraphs and points as elements, so the structure is
+read rather than inferred. Reading the same structure out of an HTML rendering
+or out of PDF text means reconstructing it from indentation and numbering,
+which is where most of the errors in this kind of pipeline come from.
+
+```{r}
+#| label: tbl-parse
+tibble(
+  Expression = c("Original (2024/1689)", "Consolidated (27 July 2026)"),
+  Provisions = c(nrow(prov_orig), nrow(prov_cons)),
+  Articles = c(n_distinct(prov_orig$article), n_distinct(prov_cons$article))
+) |> kable()
+```
+
+A provision becomes an **obligation** when it states, or inherits, both an
+addressee and a modality. That rule keeps 481 of the 1,100 provisions in the
+consolidated text. The rest are definitions, scope and procedural text, and the
+limitations section returns to what that boundary costs.
+
+Each obligation is keyed on the ELI work plus its structural path, for example
+`Art.16(1)(a)`. It is never keyed on the expression it was read from, and never
+on an identifier carried inside the document. Finding 4 shows what that is
+worth.
+
+## Finding 1: The largest change in the amendment moved no text at all
+
+```{r}
+#| label: fig-timeline
+#| fig-cap: "Obligations in force under Article 113 as adopted and as amended. The two timetables are identical until August 2026, and the gap closes in December 2027."
+both <- register |> filter(!is.na(applies_from_original))
+days <- seq(as.Date("2024-08-01"), as.Date("2029-02-01"), by = "week")
+curve <- function(col) map_int(days, ~ sum(as.Date(both[[col]]) <= .x))
+
+timeline <- bind_rows(
+  tibble(day = days, n = curve("applies_from_original"),
+         rule = "Article 113 as adopted"),
+  tibble(day = days, n = curve("applies_from_amended"),
+         rule = "as amended by Reg. (EU) 2026/1744"))
+
+ggplot(timeline, aes(day, n, colour = rule)) +
+  geom_step(data = ~ filter(.x, rule == "Article 113 as adopted"), linewidth = 1.5) +
+  geom_step(data = ~ filter(.x, rule != "Article 113 as adopted"), linewidth = 0.7) +
+  annotate("segment", x = as.Date("2027-04-01"), xend = as.Date("2027-04-01"),
+           y = 335, yend = 440,
+           arrow = arrow(ends = "both", length = unit(2.2, "mm")),
+           colour = "grey35", linewidth = 0.4) +
+  annotate("text", x = as.Date("2027-05-01"), y = 390,
+           label = sprintf("%d obligations\nnot yet in force", n_moved),
+           hjust = 0, size = 3.2, colour = "grey25", lineheight = 0.95) +
+  scale_colour_manual(values = c("Article 113 as adopted" = COL_BEFORE,
+                                 "as amended by Reg. (EU) 2026/1744" = COL_AFTER)) +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(c(0, 0.05))) +
+  labs(x = NULL, y = "Obligations in force",
+       caption = sprintf("Obligations present in both expressions (n = %d).",
+                         nrow(both))) +
+  base_theme
+```
+
+Sixty obligations had their text changed, inserted or restructured. One hundred
+and five had their text left alone and their application date moved, every one
+of them by the same 487 days, from 2 August 2026 to 2 December 2027.
+
+The second number is the larger one, and it comes from five provisions. Article
+113 is the article that says when the rest of the Act applies, and it attaches
+dates to chapters and sections rather than to obligations. The amendment took
+Chapter III Sections 1 to 3 out of the general rule and gave them their own
+date. Nothing in those sections was rewritten. Everything in them moved.
+
+This is the practical asymmetry. A change feed that ranks changes by how much
+text moved puts Article 113 in with the rest, because it is one modest article
+among a hundred and nineteen. A register that resolves an application date per
+obligation puts it first, because it is the single edit that changed the most
+answers.
+
+## Finding 2: Operators got new deadlines, authorities got new text
+
+```{r}
+#| label: fig-split
+#| fig-cap: "Text changes and date changes by who carries the duty. An obligation can appear in both bars."
+by_class <- register |>
+  mutate(class = recode(addressee_class,
+                        operator = "Operators",
+                        authority = "Authorities",
+                        system_requirement = "System requirements")) |>
+  group_by(class) |>
+  summarise(`Text changed` = sum(change_from_2024_text != "unchanged"),
+            `Application date moved` = sum(date_moved == "yes"),
+            .groups = "drop") |>
+  pivot_longer(-class, names_to = "kind", values_to = "n") |>
+  mutate(class = factor(class, levels = c("Operators", "Authorities",
+                                          "System requirements")),
+         kind = factor(kind, levels = c("Text changed", "Application date moved")))
+
+ggplot(by_class, aes(class, n, fill = kind)) +
+  geom_col(position = position_dodge(width = 0.72), width = 0.62) +
+  geom_text(aes(label = n), position = position_dodge(width = 0.72),
+            vjust = -0.45, size = 3.4, colour = "grey20") +
+  scale_fill_manual(values = c("Text changed" = COL_BEFORE,
+                               "Application date moved" = COL_AFTER)) +
+  scale_y_continuous(expand = expansion(c(0, 0.14))) +
+  labs(x = NULL, y = "Obligations",
+       caption = "Of 481 obligations in the consolidated text.") +
+  base_theme + theme(panel.grid.major.y = element_line(linewidth = 0.3))
+```
+
+Splitting the same two counts by who carries the duty sharpens the picture
+considerably.
+
+Of the 139 obligations that fall on providers, deployers, importers and
+distributors, four had their wording changed and 68 had their deadline moved.
+For the 317 obligations that fall on authorities, the ratio is the other way
+round: 56 changed wording and 18 changed date.
+
+So the amendment did two different things to two different audiences. It
+rewrote what supervisory authorities, notified bodies and the Commission do,
+and it changed when the regulated parties have to be ready. For a provider,
+almost nothing about the substance of the duty changed and half of their
+obligations moved sixteen months.
+
+That is an uncomfortable finding for the common way of summarising an
+amendment. "Sixty obligations changed" is the sentence that a text diff
+supports, and for the party that actually has to comply, it describes four of
+them.
+
+## Finding 3: The new deadline is not a date
+
+The register cannot print one date for those 105 obligations without asserting
+something the regulation does not say.
+
+Article 113 as amended gives 2 December 2027 for systems that are high-risk
+under Article 6(2) and Annex III, and 2 August 2028 for systems that are
+high-risk under Article 6(1) and Annex I. Which one applies is a fact about the
+customer's system, not about the law. The classification question sits outside
+the text entirely.
+
+```{r}
+#| label: tbl-cond
+register |>
+  filter(date_moved == "yes") |>
+  count(`Applies from` = applies_from_amended,
+        `Condition` = ifelse(nzchar(date_condition), date_condition, "none")) |>
+  rename(Obligations = n) |>
+  kable()
+```
+
+So the condition is carried as its own column rather than resolved away, and a
+platform that cannot answer it from the customer's own classification should
+show both dates rather than pick one. A single date here would be the most
+confident and least defensible field in the register.
+
+## Finding 4: The key decides what the register can say
+
+Everything above depends on being able to match a provision in one expression
+to the same provision in the other. There are three ways to try.
+
+### Scored against the Publications Office's own markers
+
+A consolidated EUR-Lex text carries markers showing which passages came from
+which amendment. This analysis did not produce them, so they are usable as
+ground truth.
+
+```{r}
+#| label: tbl-scores
+diff$scores |>
+  mutate(precision = ifelse(is.na(precision), "n/a", sprintf("%.2f", precision)),
+         recall = ifelse(is.na(recall), "n/a", sprintf("%.2f", recall)),
+         articles_flagged = ifelse(is.na(articles_flagged), "n/a",
+                                   as.character(articles_flagged))) |>
+  rename(Method = method, `Units compared` = units,
+         `Articles flagged` = articles_flagged,
+         Precision = precision, Recall = recall) |>
+  kable()
+```
+
+The markers fall in `r length(markers$articles_touched)` articles. Keyed on the
+structural path, the diff flags exactly those, with nothing missed and nothing
+spurious.
+
+A plain line diff of the document text is not wrong, it is unusable: it reports
+changed lines without being able to say which obligation each line belongs to,
+so nothing downstream can be flagged for review.
+
+The document's own identifier is the interesting case, and not for the reason I
+expected when I started. Formex gives every article and paragraph an
+`IDENTIFIER` attribute, and I assumed an inserted article would shift the ones
+after it. It does not. The amendment inserted Articles 4a, 60a and 75a to 75d,
+and each took the identifier of the article it follows: Article 4a is `004`,
+the same as Article 4. Implemented charitably, by pooling all the text under
+each identifier, the method reaches the same article-level score as the
+structural path.
+
+### What the identifier costs
+
+```{r}
+#| label: fig-granularity
+#| fig-cap: "For how many of the changed provisions can each method say which provision changed?"
+#| fig-height: 4.2
+g <- diff$granularity
+precision_dat <- tibble(
+  method = factor(c("Structural path", "Structural path",
+                    "Document identifier", "Document identifier"),
+                  levels = c("Structural path", "Document identifier")),
+  part = factor(c("Pinpointed to one provision", "Localised only to a group",
+                  "Pinpointed to one provision", "Localised only to a group"),
+                levels = c("Pinpointed to one provision", "Localised only to a group")),
+  n = c(g$changed_provisions, 0, g$localisable, g$ambiguous))
+
+ggplot(precision_dat, aes(n, method, fill = part)) +
+  geom_col(width = 0.5, position = position_stack(reverse = TRUE)) +
+  geom_text(aes(label = ifelse(n > 0, n, "")),
+            position = position_stack(vjust = 0.5, reverse = TRUE),
+            colour = "white", size = 3.6, fontface = "bold") +
+  scale_fill_manual(values = c("Pinpointed to one provision" = COL_BEFORE,
+                               "Localised only to a group" = COL_AFTER)) +
+  scale_x_continuous(expand = expansion(c(0, 0.04))) +
+  labs(x = sprintf("Changed provisions (n = %d)", g$changed_provisions), y = NULL,
+       caption = "Both methods flag the same articles. They differ in what they can say next.") +
+  base_theme + theme(panel.grid.major.y = element_blank(),
+                     panel.grid.major.x = element_line(linewidth = 0.3))
+```
+
+Recall is not where the identifier fails. Granularity is. Across the
+consolidated text, `r diff$identifier_stats$provisions` provisions share only
+`r diff$identifier_stats$distinct_ids` distinct identifiers, so
+`r sprintf("%.0f%%", 100 * diff$identifier_stats$share_colliding)` of provisions
+share a key with another provision. Of the `r g$changed_provisions` changed
+provisions, the identifier can pinpoint `r g$localisable`. The other
+`r g$ambiguous` it can only place inside a group, and the largest group holds
+`r g$worst_group` provisions, all of Article 3's definitions under the key
+`003`.
+
+A register that can say "something in Article 3 changed" has not told a
+compliance team anything they can act on. And the naive implementation, a
+dictionary keyed on the identifier, is worse: the later provision silently
+overwrites the earlier one, and
+`r sprintf("%.0f%%", 100 * diff$naive_lost)` of provisions are never compared
+at all.
+
+### The case the key gets backwards
+
+```{r}
+#| label: tbl-restructure
+diff$links |>
+  left_join(prov_orig |> select(from = path, old = text), by = "from") |>
+  left_join(prov_cons |> select(to = path, new = text), by = "to") |>
+  transmute(From = from, To = to, Similarity = similarity,
+            `Old text` = str_trunc(old, 95), `New text` = str_trunc(new, 95)) |>
+  kable()
+```
+
+Before the amendment, Article 4 was a single unnumbered article: providers and
+deployers *shall take measures to ensure, to their best extent, a sufficient
+level of AI literacy*. After, Article 4 has three paragraphs, and 4(1) reads
+*shall take measures to support the development of AI literacy*.
+
+Joined on the path, old `Art.4` has no counterpart and new `Art.4(1)` has no
+predecessor. The honest output of a plain key join is *deleted* plus
+*inserted*, which tells a compliance team that the basis for their AI literacy
+control is gone. It is not gone. It was rewritten, and rewritten in a direction
+that matters, because an obligation of result became an obligation of effort.
+
+So deletions are paired with insertions by text similarity, and mutual best
+matches above a threshold are relabelled as restructured. Here that is one link
+in the whole amendment. It is also the only one that could have retired a live
+obligation by accident, which is the asymmetry that justifies the step: the
+cost of missing it is a control switched off, and the cost of a false pairing
+is a review that was not needed.
+
+## Methodological summary
+
+```{r}
+#| label: tbl-methods
+tibble(
+  Question = c("Which expressions exist?",
+               "What is the structure?",
+               "Which provisions changed?",
+               "Is the diff right?",
+               "Which provisions are obligations?",
+               "When does each obligation apply?"),
+  Method = c("SPARQL against Cellar via eurlex",
+             "Formex 4 element tree",
+             "Full join on ELI work plus structural path",
+             "Scored against the Publications Office's amendment markers",
+             "Rule on stated or inherited addressee and modality",
+             "Article 113 encoded as a function of chapter, section and article"),
+  Assumption = c("Consolidation metadata in Cellar is complete",
+                 "Formex structure matches the published text",
+                 "A provision's structural path is stable across expressions",
+                 "The markers are complete for this amendment",
+                 "Addressee inherits down the provision tree",
+                 "Article 113 is read as written; see limitations")
+) |> kable()
+```
+
+## Limitations
+
+The obligation rule is a heuristic. It keeps 481 of 1,100 provisions, and
+sampling the 619 it drops shows them to be definitions, scope and procedural
+text, which is the intended behaviour. But the boundary between an obligation
+and a statement of scope is sometimes a judgement a lawyer should make rather
+than a regular expression.
+
+Two modelling choices are visible in the data and are kept visible in the
+output. Of the 481 obligations,
+`r sum(str_starts(register$addressee_source, "inherited"))` carry no addressee
+of their own and inherit it from the provision above. That is correct for a
+point under *Providers of high-risk AI systems shall:* and wrong wherever an
+amendment changes the lead-in without touching the point. Another
+`r sum(register$addressee_class == "system_requirement")` are written as
+properties of the system rather than duties of a person, and their duty-bearer
+is the provider by Article 16(a) rather than by their own wording. Both are
+tagged, so a derived addressee is never presented as a stated one.
+
+The key has one impure corner. Where a nested list repeats a point label inside
+one paragraph, the structural path alone is not unique, and the duplicate is
+disambiguated by order of appearance. That ordinal is a document fact, not a
+structural one, so it is stable only as long as an amendment does not reorder a
+nested list. It affects four provisions here and changed no obligation, but it
+is the one place where the key is doing something I would not defend in
+general.
+
+The date resolver reads Article 113 as code. The original Article 113(c) said
+*Article 6(1) and the corresponding obligations in this Regulation*, and which
+obligations correspond is not something the text settles. The reading used here
+treats the original as the general rule for Chapter III Sections 1 to 3, which
+is the reading that makes the before and after comparison conservative. A
+different reading changes the size of the gap in @fig-timeline, not its
+direction.
+
+Finally, this covers one amendment to one regulation. Harmonised standards and
+Commission guidance change on their own clocks, they are not in Cellar in the
+same form, and the identity problem there is harder, because a standard's
+clauses are renumbered between editions with no marker at all.
+
+## Data access
+
+Every number in this paper is produced by the scripts in the repository, run in
+order. The data is cached locally so that the paper renders without network
+access.
+
+```{r}
+#| eval: false
+#| code-fold: false
+# The query that finds the expressions. The FILTER is required: the property
+# links a consolidated text to every resource it incorporates, and the AI Act
+# amends nine other acts. The result variable must be called ?work, because
+# elx_run_query reshapes its result wide on a column of that name.
+
+library(eurlex)
+
+consolidations_query <- '
+PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT DISTINCT ?work ?consCelex ?consDate WHERE {
+  ?base cdm:resource_legal_id_celex "32024R1689"^^xsd:string .
+  ?work cdm:act_consolidated_consolidates_resource_legal ?base ;
+        cdm:resource_legal_id_celex ?consCelex ;
+        cdm:act_consolidated_date ?consDate .
+  FILTER(STRSTARTS(STR(?consCelex), "02024R1689"))
+}
+ORDER BY ?consDate'
+
+elx_run_query(consolidations_query)
+
+# Formex 4 for a given CELEX, from Cellar by content negotiation.
+library(httr2)
+request("http://publications.europa.eu/resource/celex/02024R1689-20260727") |>
+  req_headers(Accept = "application/zip;mtype=fmx4", `Accept-Language` = "eng") |>
+  req_perform(path = "aiact.zip")
+```
+
+```{r}
+#| eval: false
+#| code-fold: false
+# The whole pipeline.
+source("R/01_fetch.R")     # SPARQL, then Formex and XHTML into data/raw
+source("R/02_parse.R")     # Formex to provisions
+source("R/03_markers.R")   # the Publications Office's markers, as ground truth
+source("R/04_diff.R")      # three keying methods, scored
+source("R/05_register.R")  # obligations, addressees, application dates
+source("R/06_figures.R")   # the figures above, as standalone files
+```
+
+## Conclusion
+
+The amendment that mattered most to regulated parties is the one that changed
+the least text. Five provisions in Article 113 moved 105 obligations by sixteen
+months, including half of everything that binds providers and deployers, while
+the rewriting went almost entirely to what authorities do.
+
+None of that is visible to a register keyed the obvious ways. A text diff
+cannot attribute a change to an obligation. The identifier the document carries
+cannot say which of 82 definitions moved. And any key join at all, without a
+step that looks for restructuring, reports the AI literacy obligation as
+deleted when it was only renumbered.
+
+The fix is not clever. It is to decide that a provision's identity is the work
+plus its position in the structure, to keep the legal anchor as an attribute
+rather than as the key, and to treat the application date as a resolved
+property of each obligation rather than a sentence sitting in Article 113. The
+rest follows, and can be checked against markers somebody else produced.
+
+The question worth measuring next is not in this paper: how long after an
+amendment enters into force does a given register still serve the old text.
+That is the number that tells a compliance team what their evidence is worth.
+
+## References
+
+Regulation (EU) 2024/1689 of the European Parliament and of the Council of 13
+June 2024 laying down harmonised rules on artificial intelligence. CELEX
+32024R1689.
+
+Regulation (EU) 2026/1744 amending Regulation (EU) 2024/1689 (Digital Omnibus
+on AI). CELEX 32026R1744.
+
+Consolidated text of Regulation (EU) 2024/1689 of 27 July 2026. CELEX
+02024R1689-20260727.
+
+Ovádek, M. (2021). Facilitating access to data on European Union laws.
+*Political Research Exchange*, 3(1). The `eurlex` R package.
+
+Publications Office of the European Union. *Formex 4 specification.*
+
+---
+
+© 2026 Kristian Vepsäläinen. Analysis and code at
+[kristianvepsalainen.com](https://www.kristianvepsalainen.com). Legal data
+© European Union, retrieved from the Cellar repository; reuse under the
+Commission's reuse policy.

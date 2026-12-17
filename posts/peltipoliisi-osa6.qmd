@@ -1,0 +1,1349 @@
+---
+title: "Kolme viidestä osui, ja hävisin silti kolikolle"
+description: |
+  Elokuussa kirjasin viisi ennustetta siitä, mitä Kehä I:n peltipoliisille
+  tapahtuu marraskuuhun mennessä. Nyt marraskuu on ohi ja data on haettu.
+  Kolme ennustetta osui. Se oli huono tulos, ja tässä kerrotaan tarkalleen
+  miksi.
+author: "Kristian Vepsäläinen"
+date: "2026-12-17"
+categories: [avoin data, liikenne, ennustaminen, kausaalipäättely, LAM]
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Näytä koodi"
+    fig-width: 9
+    fig-height: 5.5
+execute:
+  freeze: auto
+  warning: false
+  message: false
+---
+
+Elokuun lopussa Kehä I:n automaattivalvonta heräsi henkiin. Tämän sarjan
+ensimmäisessä osassa näytin, että muutos näkyy liikenteen mittausdatassa
+yhtenä tarkkana päivänä, 25.8.2026, ja että ylinopeuksien osuus putosi
+Kehä I:llä selvästi.
+
+Samassa osassa tein jotain, mitä data-analyysissä tehdään aivan liian harvoin.
+Kirjasin ylös viisi ennustetta siitä, mitä marraskuussa nähdään, ja annoin
+jokaiselle todennäköisyyden. Ennusteet julkaistiin ennen kuin marraskuun dataa
+oli olemassa. Niitä ei voi jälkikäteen siistiä, pehmentää tai selittää parhain
+päin, koska ne ovat mustaa valkoisella.
+
+Marraskuu on nyt ohi. Hain datan samalla skriptillä, samoilta mittauspisteiltä
+ja samoilla rajauksilla kuin ennenkin. Tässä on tilitys.
+
+**Lyhyt vastaus: kolme viidestä osui, ja se oli huonompi suoritus kuin
+kolikonheitto.** Pitkä vastaus kertoo, miksi osumatarkkuus on harhaanjohtava
+mittari, ja mikä tässä sarjassa on koko ajan ollut heikoin lenkki.
+
+```{r}
+#| label: setup
+
+library(here)
+library(tidyverse)
+library(qs2)
+library(lubridate)
+library(sf)
+library(scales)
+library(patchwork)
+
+select <- dplyr::select
+filter <- dplyr::filter
+
+DATA_DIR <- here("data", "peltipoliisi")
+
+# Sarjan vakiintunut väripaletti ja teema.
+VARI_KEHA    <- "#2166ac"   # sininen: Kehä I, valvottu tie
+VARI_VERROKKI<- "#d95f02"   # oranssi: verrokkitiet
+VARI_KOROSTE <- "#7b3294"   # violetti: korostukset
+
+teema_pp <- function() {
+  theme_minimal(base_size = 12) +
+    theme(
+      plot.title    = element_text(face = "bold", size = 14),
+      plot.subtitle = element_text(colour = "grey35", size = 11),
+      plot.caption  = element_text(colour = "grey45", size = 9, hjust = 0),
+      panel.grid.minor = element_blank(),
+      legend.position  = "top",
+      legend.title     = element_blank(),
+      strip.text       = element_text(face = "bold")
+    )
+}
+theme_set(teema_pp())
+
+# Painotettu kvantiili. Data on histogrammimuodossa: jokaisella nopeudella on
+# lukumäärä, joten tavallinen quantile() antaisi väärän vastauksen.
+wq <- function(nopeus, paino, q) {
+  o <- order(nopeus)
+  v <- nopeus[o]
+  w <- as.numeric(paino)[o]
+  v[which(cumsum(w) / sum(w) >= q)[1]]
+}
+
+# Yksikkötestit: painotettu mediaani ja 85. persentiili.
+stopifnot(
+  wq(c(1, 2, 3), c(1, 1, 1), 0.5) == 2,
+  wq(c(1, 2, 3), c(98, 1, 1), 0.5) == 1,
+  wq(c(3, 1, 2), c(1, 1, 98), 0.85) == 2
+)
+
+# Tunnusluvut yhdelle ryhmälle. Huomaa, ettei yksikään uusi sarake saa
+# samaa nimeä kuin sarake, josta se lasketaan: summarise() laskee
+# järjestyksessä, joten n = sum(n) rikkoisi kaikki seuraavat rivit.
+tunnusluvut <- function(d, ...) {
+  d |>
+    group_by(...) |>
+    summarise(
+      havainnot = sum(as.numeric(n)),
+      ka   = sum(as.numeric(n) * nopeus) / sum(as.numeric(n)),
+      p85  = wq(nopeus, n, 0.85),
+      yli6 = 100 * sum(as.numeric(n)[nopeus >= raja + 6]) / sum(as.numeric(n)),
+      .groups = "drop"
+    )
+}
+
+# Jaksot ISO-viikkoina. Nämä on kirjattu ennen marraskuun datan hakua.
+VK_PERUS   <- 28:33   # heinä-elokuu, ennen valvonnan alkua
+VK_SYYSKUU <- 36:39   # ensimmäinen jakso valvonnan jälkeen
+VK_MARRAS  <- 45:48   # ennakkoon sovittu seurantajakso
+```
+
+```{r}
+#| label: data
+
+lataa <- function(nimi) {
+  p <- file.path(DATA_DIR, nimi)
+  if (!file.exists(p)) stop(nimi, " puuttuu kansiosta ", DATA_DIR)
+  qd_read(p)
+}
+
+hist_kesa   <- lataa("lam_hist_pv.qs2")
+hist_talvi  <- lataa("lam_hist_pv_talvi.qs2")
+kal_kesa    <- lataa("kalenteri.qs2")
+kal_talvi   <- lataa("kalenteri_talvi.qs2")
+kontek      <- lataa("piste_konteksti.qs2")
+asemat      <- qs_read(file.path(DATA_DIR, "lam_asemat.qs2"))
+
+# Aineistot eivät saa mennä päällekkäin. Globaali max/min ei kelpaa
+# tarkistukseksi, koska molemmissa tauluissa on kaksi vuotta ja päivämäärät
+# lomittuvat. Oikea testi on, ettei yksikään päivä esiinny molemmissa.
+stopifnot(
+  length(intersect(unique(hist_kesa$pvm), unique(hist_talvi$pvm))) == 0
+)
+
+hist_pv <- bind_rows(hist_kesa, hist_talvi)
+
+kalenteri <- bind_rows(
+  kal_kesa  |> select(pvm, arkipaiva, arkipyha),
+  kal_talvi |> select(pvm, arkipaiva, arkipyha)
+) |>
+  distinct(pvm, .keep_all = TRUE)
+
+rajoitus <- kontek |>
+  mutate(raja = as.integer(osm_maxspeed)) |>
+  select(lam_id, raja)
+stopifnot(!any(is.na(rajoitus$raja)))
+
+kehaI <- asemat |>
+  st_drop_geometry() |>
+  filter(tienumero_lopullinen == 101) |>
+  pull(lam_id)
+
+arkipv <- kalenteri |> filter(arkipaiva, !arkipyha) |> pull(pvm)
+
+# Sama analyysijoukko kuin koko sarjassa: henkilö- ja pakettiautot,
+# vapaa virta (aikaväli vähintään 5 sekuntia edelliseen autoon),
+# arkipäivät ilman arkipyhiä.
+pohja <- hist_pv |>
+  filter(lk_ryhma == 1L, vapaa == 1L, pvm %in% arkipv) |>
+  left_join(rajoitus, by = "lam_id")
+```
+
+## Mitä elokuussa luvattiin
+
+Ennakkorekisteröinti tarkoittaa yksinkertaista asiaa: analyysin tekijä kertoo
+etukäteen, mitä hän aikoo mitata ja mitä hän odottaa löytävänsä. Sen jälkeen
+hän ei saa vaihtaa mittaria kesken matkan.
+
+Syy on se, että datasta löytyy aina jotain. Jos saa valita mittarin,
+aikaikkunan ja vertailuryhmän vasta tulosten näkemisen jälkeen, melkein mikä
+tahansa väite saadaan näyttämään todelta. Ennakkorekisteröinti poistaa tämän
+mahdollisuuden sitomalla analyytikon käsiä.
+
+Nämä olivat ennusteeni, sanatarkasti ensimmäisestä osasta:
+
+| # | Ennuste | Luottamus |
+|:--|:--------|----------:|
+| 1 | Kehä I:n ylitysosuus marraskuussa 2026 on alempi kuin marraskuussa 2025 | 85 % |
+| 2 | Ero verrokkiteihin (erotusten erotus) on marraskuussa edelleen negatiivinen | 80 % |
+| 3 | Vaikutus on pienempi marraskuussa kuin syyskuussa (kenguruhyppy) | 60 % |
+| 4 | Leppäsolmun vasemman kaistan vaikutus on edelleen yli kaksinkertainen muihin kaistoihin nähden | 70 % |
+| 5 | Vähintään yksi Kehä I:n piste osoittautuu tietyömaaksi eikä valvontavaikutukseksi | 75 % |
+
+: Ennakkoon kirjatut ennusteet ja niille annetut todennäköisyydet {#tbl-ennusteet}
+
+Luottamusluku tarkoittaa sitä, kuinka varma olin. 85 % tarkoittaa, että jos
+tekisin sata tällaista 85 prosentin ennustetta, odottaisin noin 85:n osuvan.
+Se ei tarkoita "melko varma" tai "aika todennäköistä". Se on lupaus, joka
+voidaan mitata.
+
+## Mittaustapaa ei muutettu
+
+Tämä on tärkein lause koko tekstissä: **menetelmää ei viritetty marraskuun
+dataa varten.** Mittari on sama ylitysosuus kuin ennenkin, eli niiden autojen
+prosenttiosuus, jotka ylittävät pisteen rajoituksen vähintään kuudella
+kilometrillä tunnissa. Kuusi siksi, että kolmen kilometrin tekninen vähennys
+huomioiden se on pienin ylitys, josta voi oikeasti saada maksun.
+
+Rajaukset ovat samat: vain henkilö- ja pakettiautot, vain vapaa virta, vain
+arkipäivät. Jaksotkin olivat valmiiksi sovittu: viikot 45–48 ovat kokonaan
+marraskuussa molempina vuosina.
+
+Yksi asia oli pakko tehdä uudelleen, ja se on syytä kertoa avoimesti.
+
+### Poissulkusääntö sovellettiin uudelleen, listaa ei kopioitu
+
+Sarjassa on alusta asti ollut sääntö: jos mittauspisteen liikennemäärä muuttuu
+vuodessa yli kahdeksan prosenttia, pisteessä on tapahtunut jotain fyysistä,
+kuten tietyö tai kaistajärjestelyn muutos. Silloin nopeusmuutosta ei voi
+tulkita kuljettajien käyttäytymisen muutokseksi, ja piste jätetään pois.
+
+Sääntö on sama. Lista ei voi olla sama, koska se johdettiin kesän jaksolta.
+Sovelsin siis säännön uudelleen loka- ja marraskuun dataan.
+
+```{r}
+#| label: tbl-poissulku
+#| tbl-cap: "Poissulkusääntö sovellettuna uudelleen loka-marraskuun jaksolle. Muutos tarkoittaa liikennemäärän vuosimuutosta prosentteina. Hyväksytyiksi tulevat pisteet, joilla muutos on alle kahdeksan prosenttia ja joilla on vähintään 30 mitattua arkipäivää molempina vuosina."
+
+syksy <- hist_pv |>
+  filter(pvm %in% arkipv, month(pvm) %in% c(10, 11)) |>
+  mutate(vuosi = year(pvm)) |>
+  group_by(lam_id, vuosi) |>
+  summarise(
+    paivia  = n_distinct(pvm),
+    ajon_pv = sum(as.numeric(n)) / n_distinct(pvm),
+    .groups = "drop"
+  ) |>
+  pivot_wider(names_from = vuosi, values_from = c(paivia, ajon_pv)) |>
+  mutate(
+    muutos_pros = 100 * (ajon_pv_2026 / ajon_pv_2025 - 1),
+    kelpaa = !is.na(muutos_pros) & abs(muutos_pros) <= 8 &
+      paivia_2025 >= 30 & paivia_2026 >= 30
+  ) |>
+  left_join(kontek |> select(lam_id, nimi), by = "lam_id") |>
+  mutate(ryhma = if_else(lam_id %in% kehaI, "Kehä I", "Verrokki"))
+
+vakaat <- syksy |> filter(kelpaa) |> pull(lam_id)
+
+syksy |>
+  arrange(desc(kelpaa), abs(muutos_pros)) |>
+  transmute(
+    Piste = lam_id,
+    Nimi = nimi,
+    Ryhmä = ryhma,
+    `Autoja/pv 2025` = round(ajon_pv_2025),
+    `Autoja/pv 2026` = round(ajon_pv_2026),
+    `Muutos %` = round(muutos_pros, 1),
+    Mukana = if_else(kelpaa, "kyllä", "ei")
+  ) |>
+  knitr::kable()
+```
+
+Mukaan jäi `r sum(syksy$kelpaa & syksy$lam_id %in% kehaI)` Kehä I:n pistettä ja
+`r sum(syksy$kelpaa & !syksy$lam_id %in% kehaI)` verrokkipistettä. Pois jäi
+muun muassa Laajalahti, jonka liikennemäärä romahti yli 40 prosenttia. Siitä
+lisää ennusteen 5 kohdalla.
+
+Huomionarvoista on, että poissuljettavien lista on osin eri kuin kesällä.
+Pakila oli kesällä epävakaa ja on nyt vakaa, Tuomarinkartano päinvastoin.
+Tämä on normaalia: tietyöt alkavat ja loppuvat. Se on myös muistutus siitä,
+ettei kelpoisuuslistaa saa periä jaksolta toiselle.
+
+### Yksi uusi havainto, joka on kerrottava
+
+Verrokkipisteistä yksi käyttäytyy tavalla, jota en osannut odottaa.
+
+```{r}
+#| label: tbl-rajoitus
+#| tbl-cap: "Vapaan virran 85. persentiili marraskuussa, molemmat vuodet. Jos lähes kaikkien autojen nopeus putoaa pisteessä yhtäkkiä yli viisi kilometriä tunnissa, kyse on nopeusrajoituksen muutoksesta eikä kuljettajien valinnasta."
+
+p85_marras <- pohja |>
+  filter(lam_id %in% vakaat, isoweek(pvm) %in% VK_MARRAS) |>
+  mutate(vuosi = year(pvm)) |>
+  tunnusluvut(lam_id, vuosi) |>
+  select(lam_id, vuosi, p85) |>
+  pivot_wider(names_from = vuosi, values_from = p85, names_prefix = "p85_") |>
+  mutate(muutos = p85_2026 - p85_2025) |>
+  left_join(kontek |> select(lam_id, nimi, raja = osm_maxspeed), by = "lam_id") |>
+  mutate(ryhma = if_else(lam_id %in% kehaI, "Kehä I", "Verrokki")) |>
+  arrange(muutos)
+
+RAJA_EPAILY <- 5
+epailyttavat <- p85_marras |> filter(abs(muutos) >= RAJA_EPAILY) |> pull(lam_id)
+
+p85_marras |>
+  transmute(
+    Piste = lam_id, Nimi = nimi, Ryhmä = ryhma, `Rajoitus` = raja,
+    `p85 2025` = p85_2025, `p85 2026` = p85_2026, `Muutos` = muutos
+  ) |>
+  knitr::kable()
+```
+
+Kahdeksankymmentäviides persentiili tarkoittaa nopeutta, jonka alle 85
+prosenttia autoista jää. Se on liikennesuunnittelun vakiomittari, koska se
+kuvaa sitä, mitä valtaosa kuljettajista pitää tiellä luontevana vauhtina.
+
+Kivihaassa vt3:lla se putosi 84:stä 72:een, eli 12 kilometriä tunnissa
+vuodessa. Liikennemäärä pysyi samana. Kuljettajat eivät yhtäkkiä muutu näin
+paljon varovaisemmiksi omasta aloitteestaan. Kyse on lähes varmasti
+nopeusrajoituksen muutoksesta.
+
+Tämä on kiusallista kahdesta syystä. Ensinnäkin Kivihaka on verrokkipiste,
+eli sen pitäisi kuvata sitä, mitä Kehä I:llä olisi tapahtunut ilman kameraa.
+Verrokki, jonka oma rajoitus muuttuu, ei kelpaa siihen. Toiseksi sama piste
+käyttäytyi oudosti jo ensimmäisessä osassa, enkä silloin ymmärtänyt syytä.
+
+Raportoin siksi kaikki tulokset kahdesti: kaikkien vakaiden pisteiden kanssa
+ja ilman Kivihakaa. Kivihaan poisjättö on **uusi** kriteeri, jota ei ollut
+ennakkorekisteröinnissä, joten sitä ei saa esittää kuin se olisi ollut
+suunnitelmassa alun perin.
+
+## Ennuste 1: osui
+
+> Kehä I:n ylitysosuus marraskuussa 2026 on alempi kuin marraskuussa 2025.
+> Luottamus 85 %.
+
+```{r}
+#| label: e1
+
+e1 <- pohja |>
+  filter(lam_id %in% intersect(vakaat, kehaI), isoweek(pvm) %in% VK_MARRAS) |>
+  mutate(vuosi = year(pvm)) |>
+  tunnusluvut(lam_id, vuosi) |>
+  select(lam_id, vuosi, yli6) |>
+  pivot_wider(names_from = vuosi, values_from = yli6, names_prefix = "yli6_") |>
+  mutate(muutos = yli6_2026 - yli6_2025) |>
+  left_join(kontek |> select(lam_id, nimi), by = "lam_id") |>
+  arrange(muutos)
+
+t1 <- wilcox.test(e1$yli6_2026, e1$yli6_2025, paired = TRUE, exact = FALSE)
+e1_ka <- mean(e1$muutos)
+```
+
+Kaikilla yhdeksällä Kehä I:n pisteellä ylitysosuus laski. Keskimäärin lasku oli
+`r sprintf("%.2f", abs(e1_ka))` prosenttiyksikköä, ja parittaisen
+Wilcoxonin merkittyjen sijalukujen testin p-arvo on
+`r sprintf("%.4f", t1$p.value)`.
+
+```{r}
+#| label: fig-e1
+#| fig-cap: "Ylitysosuus Kehä I:n yhdeksällä mittauspisteellä marraskuussa 2025 ja 2026. Jokainen vaakaviiva on yksi mittauspiste. Oranssi pallo kertoo, missä oltiin vuosi sitten, ja sininen pallo sen, missä ollaan nyt. Kaikki viivat osoittavat vasemmalle, eli jokaisessa pisteessä ylinopeutta ajavien osuus pieneni."
+#| fig-height: 5
+
+e1 |>
+  mutate(nimi_lyhyt = str_remove(nimi, "^st101_") |> str_replace_all("_", " ")) |>
+  mutate(nimi_lyhyt = fct_reorder(nimi_lyhyt, yli6_2026)) |>
+  ggplot(aes(y = nimi_lyhyt)) +
+  geom_segment(aes(x = yli6_2025, xend = yli6_2026, yend = nimi_lyhyt),
+               colour = "grey60", linewidth = 1.2,
+               arrow = arrow(length = unit(0.1, "cm"), type = "closed")) +
+  geom_point(aes(x = yli6_2025), colour = VARI_VERROKKI, size = 3.5) +
+  geom_point(aes(x = yli6_2026), colour = VARI_KEHA, size = 3.5) +
+  scale_x_continuous(labels = label_percent(scale = 1, accuracy = 1)) +
+  labs(
+    title = "Ylinopeutta ajavien osuus laski jokaisessa pisteessä",
+    subtitle = paste0("Marraskuu 2025 (oranssi) → marraskuu 2026 (sininen). ",
+                      "Keskimäärin ", sprintf("%.1f", abs(e1_ka)),
+                      " prosenttiyksikköä."),
+    x = "Osuus autoista, jotka ylittävät rajoituksen vähintään 6 km/h",
+    y = NULL,
+    caption = "Lähde: Fintraffic / Digitraffic LAM-raakadata (CC BY 4.0). Vapaa virta, henkilö- ja pakettiautot, arkipäivät."
+  )
+```
+
+Kaksi yksityiskohtaa ansaitsevat huomion.
+
+**Keilaniemessä lähes puolet autoista ylittää rajoituksen maksettavalla
+määrällä.** Osuus oli `r sprintf("%.1f", e1$yli6_2026[e1$lam_id == 118])`
+prosenttia marraskuussa 2026, ja rajoitus siellä on 60. Kun puolet
+vapaasti ajavista autoista ylittää rajoituksen vähintään kuudella, kyseessä ei
+ole rajoitus vaan suositus.
+
+```{r}
+#| label: leppasolmu-sijoitus
+
+# Sijoitus laskun suuruuden mukaan: 1 = suurin lasku.
+e1_sijat <- e1 |> mutate(sija = rank(muutos))
+sija_116 <- e1_sijat$sija[e1_sijat$lam_id == 116]
+```
+
+**Kameran oma piste laski toiseksi vähiten.** Leppävaarassa lasku oli
+`r sprintf("%.2f", abs(e1$muutos[e1$lam_id == 116]))` prosenttiyksikköä, mikä on
+`r sija_116`. suurin yhdeksästä. Syyskuussa juuri tämä piste oli koko analyysin
+näyteikkuna. Marraskuussa se on häntäpäässä. Tähän palataan.
+
+Ennuste osui, mutta se oli myös helpoin viidestä. Se ei vaadi vertailua
+mihinkään, vaan pelkästään sen, että luku on pienempi kuin vuosi sitten.
+
+## Ennuste 2: ei osunut, ja tämä on osan tärkein tulos
+
+> Ero verrokkiteihin (erotusten erotus) on marraskuussa edelleen negatiivinen.
+> Luottamus 80 %.
+
+Tässä mennään asian ytimeen, joten selitetään mittari huolellisesti.
+
+### Mitä "erotusten erotus" tarkoittaa
+
+Kysymys ei ole "laskiko nopeus Kehä I:llä". Kysymys on "laskiko nopeus Kehä
+I:llä enemmän kuin se olisi laskenut ilman kameraa". Jälkimmäiseen ei ole
+suoraa vastausta, koska maailmaa ei voi ajaa kahteen kertaan. Siksi rakennetaan
+vertailu neljästä luvusta.
+
+Otetaan esimerkiksi Leppävaara, eli piste, jonka kohdalla kamera on.
+
+1. **Jakson vuosimuutos.** Paljonko ylitysosuus muuttui marraskuusta 2025
+   marraskuuhun 2026? Vuoden takaiseen vertaaminen poistaa vuodenajan: marraskuu
+   verrataan marraskuuhun, ei heinäkuuhun.
+2. **Perustason vuosimuutos.** Sama laskutoimitus heinä-elokuulle, eli ajalle
+   ennen kameran käynnistymistä. Jos tie olisi muuttunut vain kameran takia,
+   tämän luvun pitäisi olla lähellä nollaa.
+3. **Erotus.** Jakson vuosimuutos miinus perustason vuosimuutos. Tämä on
+   pisteen oma vaikutus, puhdistettuna sekä vuodenajasta että siitä, että tie
+   olisi muuttunut joka tapauksessa.
+4. **Erotusten erotus.** Sama laskettuna verrokkiteille ja vähennettynä.
+   Tämä on arvio kameran vaikutuksesta.
+
+Negatiivinen luku tarkoittaa, että Kehä I hidastui enemmän kuin verrokit.
+Positiivinen luku tarkoittaa, ettei näin käynyt.
+
+```{r}
+#| label: vaikutukset
+
+vk_piste <- pohja |>
+  filter(lam_id %in% vakaat) |>
+  mutate(vuosi = year(pvm), vk = isoweek(pvm)) |>
+  tunnusluvut(lam_id, vuosi, vk)
+
+# Vähintään 2000 havaintoa viikossa, jotta yksittäinen hiljainen viikko ei
+# heiluta tulosta.
+yoy <- vk_piste |>
+  filter(havainnot > 2000) |>
+  select(lam_id, vuosi, vk, ka, yli6) |>
+  pivot_wider(names_from = vuosi, values_from = c(ka, yli6)) |>
+  filter(!is.na(ka_2025), !is.na(ka_2026)) |>
+  mutate(
+    d_ka   = ka_2026 - ka_2025,
+    d_yli6 = yli6_2026 - yli6_2025,
+    ryhma  = if_else(lam_id %in% kehaI, "Kehä I", "Verrokki")
+  )
+
+vaikutus <- function(yoy, vk_jakso) {
+  yoy |>
+    mutate(j = case_when(
+      vk %in% VK_PERUS ~ "perus",
+      vk %in% vk_jakso ~ "jakso",
+      TRUE ~ NA_character_
+    )) |>
+    filter(!is.na(j)) |>
+    group_by(lam_id, ryhma, j) |>
+    summarise(m_yli6 = mean(d_yli6), m_ka = mean(d_ka), .groups = "drop") |>
+    pivot_wider(names_from = j, values_from = c(m_yli6, m_ka)) |>
+    filter(!is.na(m_yli6_perus), !is.na(m_yli6_jakso)) |>
+    mutate(
+      vaik_yli6 = m_yli6_jakso - m_yli6_perus,
+      vaik_ka   = m_ka_jakso - m_ka_perus
+    )
+}
+
+v_syys   <- vaikutus(yoy, VK_SYYSKUU)
+v_marras <- vaikutus(yoy, VK_MARRAS)
+
+did_arvo <- function(v, pois = integer(0)) {
+  vv <- v |> filter(!lam_id %in% pois)
+  mean(vv$vaik_yli6[vv$ryhma == "Kehä I"]) -
+    mean(vv$vaik_yli6[vv$ryhma == "Verrokki"])
+}
+
+did_syys   <- did_arvo(v_syys, epailyttavat)
+did_marras <- did_arvo(v_marras, epailyttavat)
+```
+
+```{r}
+#| label: tbl-nelja-lukua
+#| tbl-cap: "Neljä lukua, joista kausaaliarvio rakennetaan. Kaikki luvut ovat prosenttiyksikköjä ja kuvaavat ylitysosuuden muutosta. Perustason vuosimuutos on sama kummallakin jaksolla, koska perustaso on sama heinä-elokuu. Kivihaka on jätetty pois."
+
+koosta <- function(v, jakso_nimi) {
+  v |>
+    filter(!lam_id %in% epailyttavat) |>
+    group_by(Ryhmä = ryhma) |>
+    summarise(
+      Pisteitä = n(),
+      `Perustason vuosimuutos` = round(mean(m_yli6_perus), 2),
+      `Jakson vuosimuutos`     = round(mean(m_yli6_jakso), 2),
+      Vaikutus = round(mean(vaik_yli6), 2),
+      .groups = "drop"
+    ) |>
+    mutate(Jakso = jakso_nimi, .before = 1)
+}
+
+bind_rows(
+  koosta(v_syys,   "Syyskuu (vk 36–39)"),
+  koosta(v_marras, "Marraskuu (vk 45–48)")
+) |>
+  knitr::kable()
+```
+
+Taulukko kertoo tarinan.
+
+Syyskuussa Kehä I:n ylitysosuus putosi selvästi suhteessa omaan perustasoonsa,
+ja verrokeilla osuus jopa nousi. Erotusten erotus oli
+`r sprintf("%.2f", did_syys)` prosenttiyksikköä, eli vahvasti negatiivinen.
+
+Marraskuussa Kehä I putosi omaan perustasoonsa nähden enää hieman. Verrokit
+sen sijaan putosivat reippaasti. Erotusten erotus on
+**`r sprintf("%+.2f", did_marras)` prosenttiyksikköä, eli positiivinen.**
+
+```{r}
+#| label: fig-jaksot
+#| fig-cap: "Vaikutus kahdella jaksolla. Pylväs kertoo, paljonko ryhmän ylitysosuus muuttui suhteessa omaan heinä-elokuun perustasoonsa. Alaspäin on hidastumista. Syyskuussa sininen (Kehä I) painui alas ja oranssi (verrokit) nousi: juuri tällainen kuva syntyy, kun valvonta puree. Marraskuussa järjestys kääntyi."
+
+bind_rows(
+  v_syys   |> mutate(jakso = "Syyskuu\n(vk 36–39)"),
+  v_marras |> mutate(jakso = "Marraskuu\n(vk 45–48)")
+) |>
+  filter(!lam_id %in% epailyttavat) |>
+  mutate(jakso = fct_relevel(jakso, "Syyskuu\n(vk 36–39)")) |>
+  group_by(jakso, ryhma) |>
+  summarise(
+    keski = mean(vaik_yli6),
+    se    = sd(vaik_yli6) / sqrt(n()),
+    .groups = "drop"
+  ) |>
+  ggplot(aes(x = jakso, y = keski, fill = ryhma)) +
+  geom_hline(yintercept = 0, colour = "grey30", linewidth = 0.5) +
+  geom_col(position = position_dodge(width = 0.7), width = 0.6) +
+  geom_errorbar(aes(ymin = keski - se, ymax = keski + se),
+                position = position_dodge(width = 0.7), width = 0.15,
+                colour = "grey25") +
+  scale_fill_manual(values = c("Kehä I" = VARI_KEHA, "Verrokki" = VARI_VERROKKI)) +
+  labs(
+    title = "Syyskuussa ryhmät erosivat selvästi, marraskuussa järjestys kääntyi",
+    subtitle = "Muutos ylitysosuudessa suhteessa oman pisteen heinä-elokuun tasoon, prosenttiyksikköä",
+    x = NULL,
+    y = "Vaikutus (pp)",
+    caption = "Pystyviiva on keskiarvon keskivirhe. Kehä I: 9 pistettä, verrokit: 4 pistettä."
+  )
+```
+
+### Mitä positiivinen luku ei tarkoita
+
+Positiivinen erotusten erotus **ei tarkoita, että kamera olisi tehnyt
+kuljettajista nopeampia.** Se tarkoittaa, ettei kameran vaikutusta pysty
+näkemään tästä vertailusta.
+
+Ero on olennainen. Testataan, erottuvatko ryhmät lainkaan toisistaan.
+
+```{r}
+#| label: testit-e2
+
+marras_keha <- v_marras |> filter(ryhma == "Kehä I",    !lam_id %in% epailyttavat)
+marras_verr <- v_marras |> filter(ryhma == "Verrokki",  !lam_id %in% epailyttavat)
+
+t2_wilcox <- wilcox.test(marras_keha$vaik_yli6, marras_verr$vaik_yli6,
+                         exact = FALSE)
+t2_welch  <- t.test(marras_keha$vaik_yli6, marras_verr$vaik_yli6)
+
+# Permutaatiotesti: sekoitetaan ryhmätunnukset ja katsotaan, kuinka usein
+# pelkkä sattuma tuottaa näin suuren eron. Tämä ei oleta normaalijakaumaa,
+# mikä on tärkeää neljän verrokkipisteen kanssa.
+v_perm <- v_marras |> filter(!lam_id %in% epailyttavat)
+set.seed(20261215)
+perm_jakauma <- replicate(20000, {
+  r <- sample(v_perm$ryhma)
+  mean(v_perm$vaik_yli6[r == "Kehä I"]) - mean(v_perm$vaik_yli6[r == "Verrokki"])
+})
+p_perm <- mean(abs(perm_jakauma) >= abs(did_marras))
+```
+
+Kolme testiä antavat saman vastauksen.
+
+| Testi | Tulos |
+|:------|:------|
+| Wilcoxonin järjestyssummatesti | W = `r sprintf("%.0f", t2_wilcox$statistic)`, p = `r sprintf("%.3f", t2_wilcox$p.value)` |
+| Welchin t-testi | t = `r sprintf("%.2f", t2_welch$statistic)`, p = `r sprintf("%.3f", t2_welch$p.value)` |
+| Permutaatiotesti (20 000 toistoa) | p = `r sprintf("%.3f", p_perm)` |
+
+: Erotusten erotuksen tilastollinen merkitsevyys marraskuussa {#tbl-testit}
+
+Welchin t-testin luottamusväli vaikutukselle on
+`r sprintf("%.2f", t2_welch$conf.int[1])` … `r sprintf("%.2f", t2_welch$conf.int[2])`
+prosenttiyksikköä. Väli on leveä ja sisältää nollan.
+
+Testien valinnasta lyhyesti. Wilcoxonin testi ei oleta mitään jakauman
+muodosta, mutta yhdeksän ja neljän havainnon kanssa se ei pysty tuottamaan
+pientä p-arvoa edes periaatteessa. Welchin t-testi sallii ryhmille eri
+hajonnan, mutta olettaa normaalijakauman. Permutaatiotesti ei oleta kumpaakaan
+ja on näistä kolmesta luotettavin tässä tilanteessa. Kaikki kolme on syytä
+raportoida, jotta lukija näkee, ettei tulos riipu testin valinnasta.
+
+```{r}
+#| label: fig-permutaatio
+#| fig-cap: "Permutaatiotesti. Pisteet jaettiin 20 000 kertaa satunnaisesti kahteen ryhmään, joiden koot ovat samat kuin oikeassa jaossa, ja laskettiin erotusten erotus joka kerta. Harmaa jakauma kertoo, millaisia eroja pelkkä sattuma tuottaa. Violetti viiva on havaittu arvo. Se on keskellä jakaumaa, eli havaittu ero on juuri sitä suuruusluokkaa, jonka satunnainen jako tuottaa."
+#| fig-height: 4.5
+
+tibble(d = perm_jakauma) |>
+  ggplot(aes(x = d)) +
+  geom_histogram(bins = 60, fill = "grey75", colour = "white", linewidth = 0.2) +
+  geom_vline(xintercept = did_marras, colour = VARI_KOROSTE, linewidth = 1.2) +
+  annotate("label", x = did_marras, y = Inf, vjust = 1.4,
+           label = sprintf("havaittu %+.2f pp", did_marras),
+           colour = VARI_KOROSTE, label.size = 0, fill = "white", size = 3.6) +
+  labs(
+    title = "Havaittu ero mahtuu vaivatta sattuman sisään",
+    subtitle = sprintf("Permutaatiojakauma, 20 000 satunnaista ryhmäjakoa. p = %.3f", p_perm),
+    x = "Erotusten erotus satunnaisella ryhmäjaolla (pp)",
+    y = "Lukumäärä"
+  )
+```
+
+**Ennuste 2 ei osunut.** Erotusten erotus ei ole negatiivinen, eikä se ole
+myöskään merkitsevästi positiivinen. Se on nolla sen tarkkuuden rajoissa,
+johon tämä aineisto pystyy.
+
+## Ennuste 3: osui, mutta väärästä syystä
+
+> Vaikutus on pienempi marraskuussa kuin syyskuussa. Luottamus 60 %.
+
+Tämä osui. Syyskuun vaikutus oli `r sprintf("%.2f", did_syys)`
+prosenttiyksikköä ja marraskuun `r sprintf("%+.2f", did_marras)`, joten
+itseisarvoltaan marraskuu on pienempi.
+
+Mutta ennuste sanoi "pienempi", ja tarkoitin sillä kutistumista, en etumerkin
+vaihtumista. Kirjoitin ennusteen kenguruhypyn nimellä, eli oletin vaikutuksen
+hiipuvan osittain. Todellisuudessa vaikutusta ei löydy enää lainkaan.
+
+Osuma on tässä mielessä teknisesti oikea mutta sisällöllisesti harhaanjohtava.
+Jos olisin kirjoittanut ennusteen muodossa "vaikutus on marraskuussa
+negatiivinen mutta pienempi kuin syyskuussa", se olisi mennyt pieleen. Opetus
+on, että ennuste pitää kirjoittaa niin tarkasti, ettei sen voi tulkita osuneeksi
+kahdella eri tavalla.
+
+::: {.callout-note}
+## Faktalaatikko: hiipuuko valvonnan vaikutus myös tutkimuskirjallisuudessa?
+
+Kysymys siitä, kestääkö kameran vaikutus, on tutkittu melko hyvin.
+
+**Vaikutus on alkuun suuri.** Britannian poliisin What Works -ohjelman
+systemaattinen katsaus kokosi 51 tutkimusta, joista 45 oli kontrolloituja
+ennen-jälkeen-asetelmia. Yhdistetty arvio rajoituksen ylittävien osuudelle oli
+59 prosentin lasku (suhdeluku 0,41, 95 % luottamusväli 0,33–0,50). Keskinopeudelle
+vaikutus oli paljon pienempi, 7 prosenttia (0–13 %). Onnettomuuksien
+kokonaismäärä väheni 19 prosenttia (14–24 %), 15 tutkimuksen ja 18 arvion
+perusteella.
+
+Huomaa ero: ylitysosuus reagoi voimakkaasti, keskinopeus tuskin lainkaan.
+Juuri tästä syystä tässä sarjassa on mitattu ylitysosuutta eikä keskinopeutta.
+Maailma on jakauma, ja valvonta liikuttaa jakauman yläreunaa.
+
+**Vaikutus pienenee ajan myötä.** Li, Zhang ja Ren (2020) jakoivat
+kameroiden asennuksen jälkeisen ajan neljään yhtä pitkään jaksoon ja havaitsivat
+jyrkän pudotuksen heti alun jälkeen: keskimmäisillä jaksoilla vaikutus oli
+−53,1 % ja −40,7 %, ja viimeisellä jaksolla se toipui hieman. Brittiläisessä
+aineistossa onnettomuusvähenemä oli ensimmäisenä vuonna 37,3 %, toisena 29,9 %
+ja kolmantena 27,9 %.
+
+**Kenguruhyppy on todellinen, mutta ei kumoa hyötyä.** Høye (2014) kokosi
+meta-analyysiin 63 vaikutusarviota 15 pistenopeusvalvonnan tutkimuksesta ja
+viisi arviota neljästä keskinopeusvalvonnan tutkimuksesta. Pistekamerat
+vähensivät onnettomuuksia noin 20 prosenttia, keskinopeusvalvonta selvästi
+enemmän (−30 % kaikki, −56 % vakavat). Jarruttelua ja kiihdyttämistä kameran
+kohdalla esiintyy, mutta kokonaisvaikutus nopeuksiin tai onnettomuuksiin ei
+kääntynyt haitalliseksi.
+
+Oma tulokseni on siis linjassa kirjallisuuden kanssa siinä, että vaikutus
+hiipuu. Erona on, että kirjallisuudessa vaikutus hiipuu suuresta pienemmäksi,
+kun taas minun aineistossani se hiipuu mittaustarkkuuden alle.
+:::
+
+## Ennuste 4: ei osunut, ja syy on opettavainen
+
+> Leppäsolmun vasemman kaistan vaikutus on edelleen yli kaksinkertainen muihin
+> kaistoihin nähden. Luottamus 70 %.
+
+Tämä oli sarjan älykkäin yksittäinen todiste, ja siksi sen kaatuminen harmittaa
+eniten.
+
+Ajatus oli seuraava. Jos nopeudet laskevat tietyöiden tai rajoitusmuutoksen
+takia, lasku koskee kaikkia kaistoja suunnilleen yhtä paljon. Jos ne laskevat
+valvonnan takia, lasku keskittyy ohituskaistalle, koska siellä ajavat ne, joilla
+on eniten ylinopeutta menetettävänä. Syyskuussa Leppäsolmun nopeiden kaistojen
+vaikutus oli 2,9-kertainen hitaisiin verrattuna. Se oli vahva merkki siitä,
+että kyse on nimenomaan valvonnasta.
+
+```{r}
+#| label: kaistat
+
+k116 <- pohja |>
+  filter(lam_id == 116L) |>
+  mutate(vuosi = year(pvm), vk = isoweek(pvm)) |>
+  filter(vk %in% c(VK_PERUS, VK_MARRAS)) |>
+  mutate(j = if_else(vk %in% VK_PERUS, "perus", "marras")) |>
+  tunnusluvut(suunta, kaista, vuosi, j) |>
+  select(suunta, kaista, vuosi, j, ka, yli6) |>
+  pivot_wider(names_from = c(vuosi, j), values_from = c(ka, yli6)) |>
+  filter(!is.na(yli6_2025_perus), !is.na(yli6_2025_marras)) |>
+  mutate(
+    d26 = yli6_2026_marras - yli6_2026_perus,
+    d25 = yli6_2025_marras - yli6_2025_perus,
+    did = d26 - d25
+  ) |>
+  mutate(nopea = ka_2026_perus == max(ka_2026_perus), .by = suunta)
+
+nopeat <- mean(k116$did[k116$nopea])
+hitaat <- mean(k116$did[!k116$nopea])
+suhde  <- nopeat / hitaat
+```
+
+```{r}
+#| label: tbl-kaistat
+#| tbl-cap: "Leppäsolmun kaistat. Sarake 'kesästä marraskuuhun' kertoo, paljonko ylitysosuus muuttui heinä-elokuusta marraskuuhun kyseisenä vuonna. Molempina vuosina osuus laskee, ja selvästi eniten nopeilla kaistoilla. Viimeinen sarake on näiden kahden erotus, eli se osa muutoksesta, joka ei selity vuodenajalla."
+
+k116 |>
+  transmute(
+    Suunta = suunta,
+    Kaista = kaista,
+    Tyyppi = if_else(nopea, "nopea", "hidas"),
+    `Keskinopeus kesällä` = round(ka_2026_perus, 1),
+    `Kesästä marraskuuhun 2025` = round(d25, 2),
+    `Kesästä marraskuuhun 2026` = round(d26, 2),
+    `Erotus` = round(did, 2)
+  ) |>
+  knitr::kable()
+```
+
+Nopeiden kaistojen vaikutus oli `r sprintf("%+.2f", nopeat)` prosenttiyksikköä
+ja hitaiden `r sprintf("%+.2f", hitaat)`, eli suhde on
+`r sprintf("%.2f", suhde)`. Ennuste vaati suhdetta yli kahden **ja**
+negatiivista vaikutusta nopeilla kaistoilla. Kumpikaan ehto ei täyty.
+
+Mutta taulukon kiinnostavin sarake ei ole viimeinen vaan kaksi sitä
+edeltävää.
+
+```{r}
+#| label: fig-kaistat
+#| fig-cap: "Miksi kaistatesti ei toimi marraskuussa. Pylväs kertoo, paljonko ylitysosuus laski heinä-elokuusta marraskuuhun. Molempina vuosina lasku on nopeilla kaistoilla kaksin- tai kolminkertainen hitaisiin verrattuna. Tämä on vuodenaika, ei valvonta: pimeys ja keli vievät vauhtia juuri niiltä, jotka kesällä ajavat lujaa."
+#| fig-height: 5
+
+k116 |>
+  select(suunta, kaista, nopea, d25, d26) |>
+  pivot_longer(c(d25, d26), names_to = "vuosi", values_to = "muutos") |>
+  mutate(
+    vuosi = if_else(vuosi == "d25", "2025", "2026"),
+    kaista_nimi = paste0("Suunta ", suunta, ", kaista ", kaista,
+                         if_else(nopea, "\n(nopea)", "\n(hidas)"))
+  ) |>
+  ggplot(aes(x = fct_reorder(kaista_nimi, muutos), y = muutos, fill = vuosi)) +
+  geom_hline(yintercept = 0, colour = "grey30") +
+  geom_col(position = position_dodge(width = 0.7), width = 0.6) +
+  scale_fill_manual(values = c("2025" = VARI_VERROKKI, "2026" = VARI_KEHA)) +
+  labs(
+    title = "Kausivaihtelu asuu samalla kaistalla kuin valvonnan vaikutus",
+    subtitle = "Ylitysosuuden muutos heinä-elokuusta marraskuuhun, prosenttiyksikköä",
+    x = NULL,
+    y = "Muutos kesästä marraskuuhun (pp)",
+    caption = "Leppäsolmu (LAM 116). Vapaa virta, henkilö- ja pakettiautot, arkipäivät."
+  ) +
+  coord_flip()
+```
+
+Tässä on kaistatestin ongelma pähkinänkuoressa. Nopeilla kaistoilla
+ylitysosuus romahtaa kesästä marraskuuhun 10–16 prosenttiyksikköä, hitailla
+vain 4–9. Niin tapahtui myös vuonna 2025, jolloin kameraa ei ollut.
+
+Kaistatesti toimii syyskuussa, koska syyskuussa kausivaihtelu on vielä pieni.
+Marraskuussa kausivaihtelu on valtava ja se osuu samalle kaistalle kuin
+valvonnan vaikutus. Kaksi signaalia ovat päällekkäin, eikä testi enää erota
+niitä.
+
+Tämä on minun virheeni ennustetta kirjoittaessa. Oletin, että todiste, joka
+toimii yhdellä vuodenajalla, toimii myös toisella. Testi ei kuitenkaan mittaa
+samaa asiaa marraskuussa kuin syyskuussa.
+
+Yksi lisähavainto: suunnat käyttäytyvät eri tavoin. Suunnassa 1 erotus on
+käytännössä nolla (`r sprintf("%+.2f", mean(k116$did[k116$suunta == 1]))` pp),
+suunnassa 2 selvästi positiivinen
+(`r sprintf("%+.2f", mean(k116$did[k116$suunta == 2]))` pp). Yhdestä
+mittauspisteestä ja viidestä kaistasta ei kannata rakentaa teoriaa, mutta
+asymmetria on syytä merkitä muistiin.
+
+## Ennuste 5: osui
+
+> Vähintään yksi Kehä I:n piste osoittautuu tietyömaaksi eikä
+> valvontavaikutukseksi. Luottamus 75 %.
+
+```{r}
+#| label: e5
+
+epaillyt <- syksy |>
+  filter(ryhma == "Kehä I", !kelpaa) |>
+  select(lam_id, nimi, ajon_pv_2025, ajon_pv_2026, muutos_pros, paivia_2026)
+```
+
+Laajalahden liikennemäärä putosi
+`r sprintf("%.1f", abs(epaillyt$muutos_pros[1]))` prosenttia, eli noin
+`r format(round(epaillyt$ajon_pv_2025[1]), big.mark = " ")` autosta
+`r format(round(epaillyt$ajon_pv_2026[1]), big.mark = " ")` autoon arkipäivässä.
+Lisäksi pisteestä puuttuu mittauspäiviä. Tällainen muutos ei synny
+kuljettajien valinnoista vaan siitä, että tiellä tehdään töitä ja liikennettä
+on ohjattu muualle.
+
+Ennuste osui, mutta rehellisyyden nimissä se oli lähes varma. Kehä I on
+pääkaupunkiseudun vilkkaimpia väyliä, ja että yhdelläkään sen
+mittauspisteellä ei olisi puolen vuoden aikana tietöitä, olisi ollut
+poikkeuksellista. 75 prosenttia oli liian matala luku liian varmalle asialle.
+
+## Miksi kolme viidestä on huono tulos
+
+Nyt päästään siihen, miksi osumatarkkuus ei kelpaa mittariksi.
+
+```{r}
+#| label: brier
+
+tulokset <- tibble(
+  nro = 1:5,
+  ennuste = c(
+    "Ylitysosuus laskee vuodessa",
+    "Erotusten erotus pysyy negatiivisena",
+    "Vaikutus pienempi kuin syyskuussa",
+    "Nopea kaista yli kaksinkertainen",
+    "Ainakin yksi piste on tietyömaa"
+  ),
+  luottamus = c(0.85, 0.80, 0.60, 0.70, 0.75),
+  toteutui = c(
+    mean(e1$muutos) < 0,
+    did_marras < 0,
+    abs(did_marras) < abs(did_syys),
+    !is.na(suhde) && suhde > 2 && nopeat < 0,
+    nrow(epaillyt) > 0
+  )
+) |>
+  mutate(
+    osuus_brier = (luottamus - as.numeric(toteutui))^2
+  )
+
+brier_oma   <- mean(tulokset$osuus_brier)
+osumia      <- sum(tulokset$toteutui)
+perustaso   <- mean(tulokset$toteutui)
+
+# Vertailuennustajat.
+brier_kolikko  <- mean((0.5 - as.numeric(tulokset$toteutui))^2)
+brier_perus    <- mean((perustaso - as.numeric(tulokset$toteutui))^2)
+```
+
+Brier-pistemäärä on vakiintunut tapa mitata todennäköisyysennusteiden laatua.
+Se lasketaan yksinkertaisesti: jokaisesta ennusteesta otetaan ero annetun
+todennäköisyyden ja toteuman välillä, korotetaan toiseen potenssiin ja
+keskiarvoistetaan. Toteuma on 1, jos asia tapahtui, ja 0, jos ei.
+
+Nolla on täydellinen. Mitä pienempi, sitä parempi.
+
+Neliöinti on koko pointti. Se rankaisee kovaa siitä, että on varma ja väärässä.
+Jos sanoo 80 prosentin varmuudella jotain, mikä ei toteudu, virhe on
+0,8² = 0,64. Jos sanoo 50 prosenttia, virhe on aina 0,25 riippumatta siitä,
+mitä tapahtuu.
+
+```{r}
+#| label: tbl-brier
+#| tbl-cap: "Jokaisen ennusteen osuus Brier-pistemäärästä. Kaksi pieleen mennyttä ennustetta tuottavat yhdessä yli 80 prosenttia koko virheestä."
+
+tulokset |>
+  transmute(
+    `#` = nro,
+    Ennuste = ennuste,
+    Luottamus = percent(luottamus, accuracy = 1),
+    Toteutui = if_else(toteutui, "kyllä", "ei"),
+    `Osuus virheestä` = round(osuus_brier, 3)
+  ) |>
+  knitr::kable()
+```
+
+Oma Brier-pistemääräni on **`r sprintf("%.3f", brier_oma)`**.
+
+Verrataan kahteen täysin tyhmään ennustajaan.
+
+| Ennustaja | Brier | Paremmuus |
+|:----------|------:|:----------|
+| Sanoo jokaiseen 50 % | `r sprintf("%.3f", brier_kolikko)` | parempi kuin minä |
+| Sanoo jokaiseen `r percent(perustaso, accuracy = 1)` (toteutunut osumaprosentti) | `r sprintf("%.3f", brier_perus)` | parempi kuin minä |
+| Minä | `r sprintf("%.3f", brier_oma)` | |
+
+: Vertailu ennustajiin, jotka eivät tiedä aiheesta mitään {#tbl-vertailu}
+
+Ennustaja, joka olisi sanonut jokaiseen väitteeseen "fifty-fifty" tietämättä
+liikenteestä yhtään mitään, olisi päihittänyt minut.
+
+```{r}
+#| label: fig-brier
+#| fig-cap: "Mistä virhe syntyi. Pylvään pituus kertoo, paljonko kukin ennuste huononsi Brier-pistemäärää. Kaksi pieleen mennyttä ennustetta (violetti) dominoi kokonaan, koska ne tehtiin korkealla varmuudella. Osumat (sininen) maksoivat lähes nolla."
+#| fig-height: 4.5
+
+tulokset |>
+  mutate(
+    nimike = paste0(nro, ". ", ennuste, " (", percent(luottamus, accuracy = 1), ")"),
+    tulos = if_else(toteutui, "osui", "meni pieleen")
+  ) |>
+  ggplot(aes(x = osuus_brier, y = fct_reorder(nimike, osuus_brier), fill = tulos)) +
+  geom_col(width = 0.65) +
+  geom_vline(xintercept = 0, colour = "grey30") +
+  scale_fill_manual(values = c("osui" = VARI_KEHA, "meni pieleen" = VARI_KOROSTE)) +
+  labs(
+    title = "Varmuus on kallista silloin, kun on väärässä",
+    subtitle = sprintf("Brier-pistemäärä yhteensä %.3f. Pelkkä arvaus olisi tuottanut %.3f.",
+                       brier_oma, brier_kolikko),
+    x = "Osuus Brier-pistemäärästä",
+    y = NULL
+  )
+```
+
+::: {.callout-note}
+## Faktalaatikko: mitä Brier-pistemäärä oikeastaan mittaa
+
+Glenn Brier esitti pistemäärän vuonna 1950 sääennusteiden arviointiin. Allan
+Murphy osoitti vuonna 1973, että sen voi hajottaa kolmeen osaan:
+
+$$\text{Brier} = \text{luotettavuus} - \text{erottelukyky} + \text{epävarmuus}$$
+
+**Luotettavuus** (reliability, kalibraatio) mittaa, vastaavatko annetut
+todennäköisyydet toteutuneita osuuksia. Jos ennustaja sanoo "70 %" sadasta
+asiasta ja niistä toteutuu seitsemänkymmentä, hän on täydellisesti kalibroitu.
+
+**Erottelukyky** (resolution) mittaa, osaako ennustaja erotella
+todennäköiset asiat epätodennäköisistä. Ennustaja, joka sanoo aina saman
+luvun, saa erottelukyvyksi nollan.
+
+**Epävarmuus** on se osa, jolle kukaan ei voi mitään: tapahtumien oma
+vaihtelu. Se on sama kaikille ennustajille.
+
+Hyödyllisen ennusteen tunnusmerkki on, että sen Brier-pistemäärä alittaa
+epävarmuuskomponentin. Omassa tapauksessani epävarmuuskomponentti on
+`r sprintf("%.3f", perustaso * (1 - perustaso))` ja Brier
+`r sprintf("%.3f", brier_oma)`, eli ehto ei täyty.
+
+Rehellisyyden nimissä: viidellä ennusteella hajotelmaa ei voi laskea
+kunnolla. Jokainen ennuste on omassa luokassaan, jolloin luotettavuus ja
+erottelukyky eivät ole erikseen tunnistettavissa. Siksi tässä verrataan
+mieluummin tyhmiin vertailuennustajiin, mikä toimii pienelläkin määrällä.
+Viisi ennustetta ei riitä ennustajan arviointiin. Se riittää vain
+osoittamaan, ettei tämä erä mennyt hyvin.
+:::
+
+### Virheellä on järjestelmällinen kuvio
+
+Katsotaan, mitkä ennusteet osuivat ja mitkä eivät.
+
+Osuivat: ylitysosuus laski (1), ainakin yksi piste oli tietyömaa (5),
+vaikutus oli pienempi kuin syyskuussa (3).
+
+Menivät pieleen: erotusten erotus pysyi negatiivisena (2), nopea kaista oli
+yli kaksinkertainen (4).
+
+Kuvio on selvä. **Osuneet ennusteet koskivat sitä, mitä Kehä I:n omassa
+datassa tapahtuu. Pieleen menneet ennusteet vaativat vertailuryhmää.**
+
+Ennusteet 1, 3 ja 5 pystyi tarkistamaan katsomalla Kehä I:tä. Ennusteet 2 ja 4
+vaativat vastauksen kysymykseen "mitä olisi tapahtunut ilman kameraa", ja juuri
+siinä kysymyksessä olin liian varma.
+
+Tämä ei ole sattumaa. Se on tämän sarjan rakenteellinen heikkous.
+
+## Verrokkiryhmä on koko sarjan heikoin lenkki
+
+Verrokkipisteitä on neljä. Neljä.
+
+Katsotaan, mitä tapahtuu, jos yksikin niistä jätetään pois.
+
+```{r}
+#| label: fig-loo
+#| fig-cap: "Herkkyystarkastelu. Jokainen piste poistettiin vuorollaan ja erotusten erotus laskettiin uudelleen. Violetti pystyviiva on koko aineiston arvo, harmaa katkoviiva nolla. Verrokkipisteen poistaminen heiluttaa tulosta moninkertaisesti enemmän kuin Kehä I:n pisteen poistaminen, koska verrokkeja on vain neljä."
+#| fig-height: 5
+
+loo <- v_marras |>
+  filter(!lam_id %in% epailyttavat) |>
+  mutate(
+    did_ilman = map_dbl(lam_id, \(x) did_arvo(v_marras, c(epailyttavat, x)))
+  ) |>
+  left_join(kontek |> select(lam_id, nimi), by = "lam_id") |>
+  mutate(nimi_lyhyt = str_remove(nimi, "^(st101|vt[0-9]+|kt[0-9]+)_") |>
+           str_replace_all("_", " "))
+
+loo |>
+  ggplot(aes(x = did_ilman, y = fct_reorder(nimi_lyhyt, did_ilman),
+             colour = ryhma)) +
+  geom_vline(xintercept = 0, colour = "grey55", linetype = "dashed") +
+  geom_vline(xintercept = did_marras, colour = VARI_KOROSTE, linewidth = 1) +
+  geom_point(size = 3.5) +
+  scale_colour_manual(values = c("Kehä I" = VARI_KEHA,
+                                 "Verrokki" = VARI_VERROKKI)) +
+  labs(
+    title = "Yhden verrokkipisteen poisto siirtää tulosta enemmän kuin koko havaittu vaikutus",
+    subtitle = sprintf("Erotusten erotus, kun kyseinen piste jätetään pois. Koko aineistolla %+.2f pp (violetti viiva).",
+                       did_marras),
+    x = "Erotusten erotus ilman kyseistä pistettä (pp)",
+    y = NULL
+  )
+```
+
+```{r}
+#| label: loo-luvut
+
+loo_verrokki <- loo |> filter(ryhma == "Verrokki")
+loo_keha     <- loo |> filter(ryhma == "Kehä I")
+vaihtelu_v   <- diff(range(loo_verrokki$did_ilman))
+vaihtelu_k   <- diff(range(loo_keha$did_ilman))
+```
+
+Kun yksi verrokkipiste poistetaan, tulos liikkuu välillä
+`r sprintf("%+.2f", min(loo_verrokki$did_ilman))` …
+`r sprintf("%+.2f", max(loo_verrokki$did_ilman))` prosenttiyksikköä, eli
+vaihteluväli on `r sprintf("%.2f", vaihtelu_v)` prosenttiyksikköä. Kehä I:n
+pisteillä vastaava vaihteluväli on vain `r sprintf("%.2f", vaihtelu_k)`.
+
+Toisin sanoen: yksittäisen verrokkipisteen valinta heiluttaa kausaaliarviota
+enemmän kuin koko arvio itse. Tämä ei ole kelvollinen perusta väitteelle
+suuntaan tai toiseen.
+
+### Kuinka suuri vaikutus olisi edes voitu havaita
+
+Kun mitään ei löydy, on kysyttävä mitä olisi löytynyt, jos jotain olisi ollut.
+Tätä kutsutaan tilastolliseksi voimaksi, ja sen laiminlyönti on yleisin tapa
+tulkita negatiivinen tulos väärin.
+
+```{r}
+#| label: mde
+
+sd_keha <- sd(marras_keha$vaik_yli6)
+sd_verr <- sd(marras_verr$vaik_yli6)
+n_keha  <- nrow(marras_keha)
+n_verr  <- nrow(marras_verr)
+
+# Rivikohtainen varianssi vektoroituna. apply(x, 1, var) antaisi saman
+# tuloksen mutta on kymmeniä kertoja hitaampi, kun rivejä on tuhansia.
+rivivarianssi <- function(m) {
+  mu <- rowMeans(m)
+  rowSums((m - mu)^2) / (ncol(m) - 1)
+}
+stopifnot(
+  all.equal(
+    rivivarianssi(matrix(c(1, 2, 3, 2, 4, 6), nrow = 2, byrow = TRUE)),
+    c(var(c(1, 2, 3)), var(c(2, 4, 6)))
+  )
+)
+
+# Simuloidaan Welchin t-testin voima eri todellisilla vaikutuksilla.
+teho <- function(d, B = 8000) {
+  x <- matrix(rnorm(B * n_keha, d, sd_keha), nrow = B)
+  y <- matrix(rnorm(B * n_verr, 0, sd_verr), nrow = B)
+  mx <- rowMeans(x); my <- rowMeans(y)
+  vx <- rivivarianssi(x); vy <- rivivarianssi(y)
+  se <- sqrt(vx / n_keha + vy / n_verr)
+  df <- (vx / n_keha + vy / n_verr)^2 /
+    ((vx / n_keha)^2 / (n_keha - 1) + (vy / n_verr)^2 / (n_verr - 1))
+  mean(abs((mx - my) / se) > qt(0.975, df))
+}
+
+set.seed(20261215)
+ruudukko <- tibble(d = seq(0, 30, by = 0.5)) |>
+  mutate(voima = map_dbl(d, teho))
+
+# Pienin havaittava vaikutus. Jos 80 %:n voimaa ei saavuteta ruudukon
+# sisällä, se on itsessään tulos eikä saa kaataa dokumenttia.
+osuvat <- ruudukko |> filter(voima >= 0.8)
+mde <- if (nrow(osuvat) > 0) min(osuvat$d) else NA_real_
+stopifnot(!is.na(mde) || max(ruudukko$voima) < 0.8)
+
+voima_syyskuussa <- teho(abs(did_syys))
+```
+
+```{r}
+#| label: fig-voima
+#| fig-cap: "Tilastollinen voima. Vaaka-akselilla on todellisen vaikutuksen suuruus, pystyakselilla todennäköisyys, että asetelma havaitsee sen. Katkoviiva on tavanomainen 80 prosentin vaatimus. Pienempiä vaikutuksia kuin noin kuusi prosenttiyksikköä tämä asetelma ei luotettavasti näe."
+#| fig-height: 4.5
+
+x_yla <- ruudukko |> filter(voima < 0.995) |> pull(d) |> max() + 2
+
+ruudukko |>
+  filter(d <= x_yla) |>
+  ggplot(aes(x = d, y = voima)) +
+  geom_hline(yintercept = 0.8, linetype = "dashed", colour = "grey50") +
+  geom_line(colour = VARI_KEHA, linewidth = 1.2) +
+  {if (!is.na(mde)) geom_vline(xintercept = mde, colour = VARI_KOROSTE,
+                               linewidth = 0.9)} +
+  {if (!is.na(mde)) annotate("label", x = mde, y = 0.25,
+           label = sprintf("havaittavissa\nvasta %.1f pp", mde),
+           colour = VARI_KOROSTE, label.size = 0, fill = "white", size = 3.5)} +
+  scale_y_continuous(labels = label_percent(), limits = c(0, 1)) +
+  labs(
+    title = "Yhdeksän ja neljän pisteen asetelma näkee vain suuria vaikutuksia",
+    subtitle = "Simuloitu voima (8 000 toistoa) havaituilla hajonnoilla",
+    x = "Todellinen vaikutus (pp)",
+    y = "Todennäköisyys havaita se"
+  )
+```
+
+Pienin luotettavasti havaittava vaikutus on noin
+`r sprintf("%.1f", mde)` prosenttiyksikköä. Tämä on ratkaiseva luku, ja se
+kannattaa lukea kahteen suuntaan.
+
+**Mitä voidaan sulkea pois.** Jos kameran vaikutus olisi marraskuussa yhä
+syyskuun suuruinen eli noin `r sprintf("%.1f", abs(did_syys))`
+prosenttiyksikköä, olisimme havainneet sen
+`r percent(voima_syyskuussa, accuracy = 1)` todennäköisyydellä. Emme
+havainneet. Syyskuun kokoinen vaikutus on siis käytännössä poissuljettu.
+
+**Mitä ei voida sulkea pois.** Kahden tai kolmen prosenttiyksikön vaikutus
+jäisi tältä asetelmalta näkemättä lähes varmasti. Sellaista vaikutusta ei siis
+voi kiistää. Se vain ei näy.
+
+Tämä on negatiivisen tuloksen rehellinen muotoilu. "Emme havainneet vaikutusta"
+ei ole sama asia kuin "vaikutusta ei ole", ja ero on kokonaan kiinni siitä,
+kuinka suuren vaikutuksen mittaus pystyi näkemään.
+
+::: {.callout-note}
+## Faktalaatikko: montako verrokkia kunnon tutkimuksessa on
+
+Suhteutetaan neljä verrokkipistettä siihen, mitä alan vertaisarvioiduissa
+tutkimuksissa käytetään.
+
+Li ja Graham tutkivat kameravalvonnan vaikutusten vaihtelua Englannissa
+aineistolla, jossa oli **771 kamerapistettä ja 4 787 mahdollista
+verrokkipistettä** yhdeksän vuoden ajalta. Verrokit valittiin tilastollisella
+menetelmällä (propensity score matching), joka etsii kullekin kamerapisteelle
+mahdollisimman samankaltaiset vertailukohteet tien luokan,
+onnettomuushistorian ja liikennemäärän perusteella. Vaikutus vaihteli
+pisteestä toiseen 10 ja 40 prosentin välillä, keskiarvon ollessa 25,9 %.
+
+Juuri tuo vaihtelu on syy, miksi verrokkeja tarvitaan paljon. Jos vaikutus
+vaihtelee pisteittäin näin voimakkaasti, muutaman pisteen otoksesta laskettu
+keskiarvo on lähes mitä tahansa.
+
+Zhang, Li, Sze ja Ren (2021) tutkivat simuloinnilla, miten nämä menetelmät
+käyttäytyvät liikenneturvallisuuden arvioinnissa, ja totesivat suoraan, että
+menetelmä on "data hungry" sekä käsiteltyjen että verrokkiyksiköiden määrän
+suhteen. Pienellä otoksella se ei yksinkertaisesti toimi.
+
+Minulla on neljä verrokkia, ja ne löytyivät siitä, mitä pääkaupunkiseudulla
+sattuu olemaan LAM-mittauspisteitä riittävän samankaltaisilla teillä. Se ei
+ole otanta, vaan se on se mitä on.
+:::
+
+## Syyskuun arvio oli osittain ikkunan valintaa
+
+On vielä yksi selitys, joka on epämukavin kaikista, koska se kohdistuu
+sarjan ensimmäiseen osaan.
+
+Syyskuun aikaikkuna, viikot 36–39, valittiin sen jälkeen kun muutoskohta oli
+löydetty datasta. Marraskuun ikkuna, viikot 45–48, sovittiin etukäteen.
+
+Tällä erolla on nimi. Kun vaikutus mitataan ikkunasta, joka on valittu datan
+perusteella, arvio on järjestelmällisesti liian suuri. Ikkuna osuu kohtaan,
+jossa satunnaisvaihtelu sattui osoittamaan samaan suuntaan kuin todellinen
+vaikutus. Ilmiö tunnetaan voittajan kirouksena, ja se selittää merkittävän
+osan siitä, miksi ensimmäiset vaikutusarviot kutistuvat, kun sama asia
+mitataan uudelleen.
+
+En voi erottaa tätä selitystä vaikutuksen hiipumisesta. Kumpikin tuottaa saman
+havainnon: suuri arvio ensin, pieni tai olematon arvio myöhemmin.
+
+Yksi asia on kuitenkin immuuni tälle kritiikille. **Muutoskohta itse.**
+Bayesilainen muutospistemalli kävi läpi kaikki mahdolliset päivät ja antoi
+25.8.2026:lle posteriorin 0,809. Kaikki 20 sitä edeltävää päivää olivat
+yhdellä puolella ja kaikki 24 jälkeistä toisella, ja permutaatiotestin p-arvo
+oli 5,7 × 10⁻¹³. Tuota tulosta ei saatu valitsemalla ikkunaa, koska siinä ei
+ollut ikkunaa valittavana.
+
+Eli: **jotain tapahtui 25. elokuuta. Se on varmaa. Sen suuruus ja kesto eivät
+ole.**
+
+## Kolme skenaariota, ja mitä data niistä sanoo
+
+Lopuksi asetetaan rinnakkain kolme selitystä sille, mitä marraskuun luvut
+tarkoittavat. Näin counterfactual-ajattelu toimii käytännössä: ei kysytä mikä
+on totta, vaan mikä kaikki voisi olla totta ja kuinka moni niistä kestää datan.
+
+**Skenaario A: vaikutus hiipui pois.** Kuljettajat oppivat kameran paikan,
+hidastavat vain sen kohdalla ja palaavat vanhaan muualla. Tätä tukee
+tutkimuskirjallisuus, jossa vaikutus pienenee järjestelmällisesti ajan myötä.
+Data on tämän kanssa yhteensopiva.
+
+**Skenaario B: vaikutus on yhä olemassa, mutta mittaus ei näe sitä.**
+Neljän verrokkipisteen asetelma havaitsee vasta noin
+`r sprintf("%.1f", mde)` prosenttiyksikön vaikutuksen. Kahden tai kolmen
+prosenttiyksikön vaikutus jäisi piiloon. Myös tämä on datan kanssa
+yhteensopiva. Sen sijaan syyskuun kokoinen vaikutus on poissuljettu.
+
+**Skenaario C: syyskuun arvio oli liian suuri alun perin.** Ikkuna valittiin
+datasta, ja arvio sisältää voittajan kirouksen. Tämäkin on yhteensopiva.
+
+Datan perusteella **ei voida valita näiden kolmen väliltä.** Luultavin vastaus
+on, että kaikki kolme vaikuttavat yhtä aikaa: todellinen vaikutus oli syyskuussa
+arvioitua pienempi, se on sen jälkeen hiipunut, ja se mitä siitä on jäljellä on
+liian pieni näkyäkseen neljän verrokin läpi.
+
+### Mitä kamerasta siis tiedetään nyt
+
+Kootaan se, mitä tämä sarja on kuuden osan jälkeen osoittanut, ja erotellaan
+varmat asiat epävarmoista.
+
+**Varmaa:**
+
+- Kehä I:n liikenteessä tapahtui tarkka ja terävä muutos 25.8.2026,
+  kymmenen päivää ennen kuin Vesa Linja-aho sai sakkonsa.
+- Ylinopeutta ajavien osuus Kehä I:llä oli marraskuussa 2026 pienempi kuin
+  vuotta aiemmin, ja näin oli jokaisessa yhdeksässä mittauspisteessä.
+- Keilaniemessä lähes puolet vapaasti ajavista autoista ylittää rajoituksen
+  maksettavalla määrällä.
+
+**Epävarmaa:**
+
+- Kuinka suuri kameran vaikutus oli. Syyskuun arvio on todennäköisesti liian
+  suuri, marraskuun arvio ei erotu nollasta.
+- Kuinka kauan vaikutus kesti.
+- Kuinka suuri osa marraskuun laskusta johtuu kamerasta ja kuinka suuri osa
+  siitä, että nopeudet laskivat koko pääkaupunkiseudulla.
+
+**Väärin olisi sanoa:**
+
+- "Kamera ei toimi." Dataa ei ole tähän väitteeseen, koska mittaus ei näe
+  pieniä vaikutuksia.
+- "Kamera toimii edelleen yhtä hyvin." Syyskuun kokoinen vaikutus on
+  poissuljettu.
+
+## Mitä päättäjän kannattaa tästä ottaa
+
+Tämä sarja alkoi yhden ihmisen sakosta ja päättyy menetelmäopetukseen. Se on
+tahaton mutta hyödyllinen lopputulos.
+
+**1. Mittausasetelma on päätettävä ennen kuin toimenpide alkaa, ei jälkeen.**
+Kun kamera kytketään päälle, on jo myöhäistä valita verrokkitiet. Minä valitsin
+omani jälkikäteen siitä, mitä sattui olemaan tarjolla, ja koko sarjan heikoin
+kohta on juuri siinä. Jos liikenneturvallisuustoimenpiteen vaikutus halutaan
+oikeasti tietää, verrokkitiet nimetään ja niiden mittaus varmistetaan ennen
+käynnistystä.
+
+**2. Ensimmäinen vaikutusarvio on melkein aina liian suuri.** Tämä pätee
+kameroihin, lakimuutoksiin, kampanjoihin ja ohjelmistoihin. Jos joku esittelee
+toimenpiteen vaikuttavuutta muutaman viikon datalla, oikea kysymys ei ole
+"onko luku oikein laskettu" vaan "mistä aikaikkuna valittiin".
+
+**3. Nollatulos on tulos vain, jos voima on laskettu.** Lause "emme havainneet
+vaikutusta" on tyhjä ilman lausetta "ja olisimme havainneet vaikutuksen, joka
+on vähintään näin suuri". Tätä lukua ei näe juuri koskaan julkisessa
+keskustelussa, vaikka se ratkaisee tulkinnan kokonaan.
+
+**4. Kirjaa ennusteesi ylös ja pidä pisteitä.** Minä kirjasin viisi ennustetta
+ja hävisin kolikonheitolle. Se on kiusallista, mutta se on myös ainoa tapa
+tietää, kuinka hyvä ennustaja on. Organisaatio, joka ei kirjaa ennusteitaan,
+ei voi koskaan huomata olevansa järjestelmällisesti väärässä, koska se muistaa
+osumansa ja unohtaa hudit.
+
+**5. Keskiarvo ei kerro tästä mitään.** Koko sarjan läpi keskinopeus on ollut
+lähes liikkumaton samaan aikaan kun ylitysosuus on heilunut rajusti. Jos tätä
+olisi mitattu keskinopeudella, mitään ei olisi löytynyt missään vaiheessa.
+Maailma on jakauma, ja valvonta liikuttaa sen yläreunaa.
+
+## Entä haaste
+
+Vesa Linja-aho haastoi tarkistamaan, näkyykö valvonnan alku keskinopeuksissa
+muutaman viikon päästä. Vastaus on nyt kolmessa osassa.
+
+Keskinopeuksissa ei näkynyt paljon mitään, ei silloin eikä nyt. Ylitysosuuksissa
+näkyi elokuussa terävä muutos, joka alkoi kymmenen päivää ennen hänen
+sakkoaan. Marraskuuhun mennessä siitä ei ole jäljellä mitään, mitä neljän
+verrokkipisteen asetelma pystyy näkemään.
+
+Haaste oli hyvä, koska se oli tarkistettavissa. Suurin osa
+liikennekeskustelusta ei ole.
+
+## Miten tätä käytetään yrityksessä
+
+Tämän sarjan menetelmä ei ole liikennemenetelmä. Se on menetelmä sen
+selvittämiseen, vaikuttiko jokin toimenpide johonkin, kun koetta ei voi tehdä.
+
+Tässä muutama paikka, jossa tasan sama koneisto toimii, ja jossa se yleensä
+puuttuu.
+
+**Hinnankorotuksen vaikutus.** Hinta nousi, myynti laski. Kuinka paljon olisi
+laskenut muutenkin? Vastaus vaatii verrokkituotteita, jotka valitaan ennen
+korotusta, ja perustasojakson, joka osoittaa että tuotteet liikkuivat
+rinnakkain jo ennen sitä. Ilman näitä hinnoittelupäätös tehdään mutu-tuntumalla
+ja perustellaan jälkikäteen valitulla vertailulla.
+
+**Prosessimuutoksen vaikutus.** Uusi työkalu otettiin käyttöön ja läpimenoaika
+parani. Verrokkitiimi, joka ei saanut työkalua, kertoo paljonko paranemisesta
+oli työkalua ja paljonko kausivaihtelua tai sitä, että mitattava asia oli
+poikkeuksellisen huonolla tolalla mittauksen alkaessa.
+
+**Valvonnan ja compliance-kontrollien vaikuttavuus.** Tämä on oma
+toimialani. Kun uusi kontrolli otetaan käyttöön ja havaintojen määrä muuttuu,
+samat kolme ansaa ovat läsnä: kausivaihtelu, koostumusmuutos ja puuttuva
+verrokki. Minulla on erityisen tarkka käsitys siitä, miltä ensimmäinen liian
+suuri vaikutusarvio näyttää.
+
+**Ennusterekisteri.** Tämän osan ikävin löydös oli, että kolme viidestä
+osumasta oli huono suoritus. Sen sai selville vain siksi, että ennusteet oli
+kirjattu numeroina etukäteen. Organisaatiolle tämä on halvin mahdollinen
+laadunparannus: kirjataan ennusteet ja niiden todennäköisyydet, pidetään
+Brier-pisteitä, ja katsotaan vuoden päästä kuka osaa ennustaa ja kuka vain
+puhuu varmalla äänellä. Yleensä tulos yllättää, ja se yllättää eniten niitä,
+jotka ovat tottuneet olemaan huoneen varmin ääni.
+
+**Avoimen datan nollakustannuksinen vertailuaineisto.** Koko tämä analyysi on
+tehty datalla, joka on kenen tahansa ladattavissa ilmaiseksi. Moni yritys
+ostaa kalliita markkinaraportteja samalla kun sen toimintaympäristöä mittaava
+avoin aineisto on julkaistu päivittäin vuodesta 2021. Verrokkiryhmän voi usein
+rakentaa ilmaiseksi, jos tietää mistä katsoa.
+
+Jos jokin näistä kuulostaa tutulta omassa organisaatiossasi, kyse on yleensä
+yhdestä päivästä: käydään läpi mitä päätöstä ollaan tekemässä, mitä dataa on jo
+olemassa ja mitä verrokkia tarvittaisiin, jotta vaikutus olisi mitattavissa
+eikä vain väitettävissä. Se kannattaa tehdä ennen toimenpidettä, ei sen
+jälkeen.
+
+---
+
+### Aineistot ja koodi
+
+- **LAM-raakadata**: Fintraffic / Digitraffic, lisenssi CC BY 4.0.
+  Haettu `tie.digitraffic.fi/api/tms/v1/history/raw/`-rajapinnasta,
+  22 mittauspistettä, jaksot 15.4.–30.11. vuosilta 2025 ja 2026.
+- **Mittauspisteiden sijainnit ja tienumerot**: Digitraffic TMS stations.
+- **Nopeusrajoitukset**: OpenStreetMap, lisenssi ODbL.
+- **Sää**: Ilmatieteen laitoksen avoin data, lisenssi CC BY 4.0.
+- **Kalenteri**: arkipäivät ja arkipyhät laskettu ohjelmallisesti.
+
+Kaikki tämän osan luvut syntyvät yllä näkyvästä koodista. Koodin saa
+näkyviin painamalla "Näytä koodi" minkä tahansa taulukon tai kuvan kohdalla.
+
+### Lähteet
+
+- Høye, A. (2014). Speed cameras, section control, and kangaroo jumps: a
+  meta-analysis. *Accident Analysis & Prevention*.
+- Li, H., Zhang, Y. & Ren, G. (2020). A causal analysis of time-varying speed
+  camera safety effects based on the propensity score method.
+- Li, H. & Graham, D. J. The heterogeneous treatment effects of speed cameras
+  on road safety. *Accident Analysis & Prevention*.
+- Zhang, Y., Li, H., Sze, N. N. & Ren, G. (2021). Propensity score methods for
+  road safety evaluation: practical suggestions from a simulation study.
+  *Accident Analysis & Prevention*, 158, 106200.
+- College of Policing (2017). *What Works: Crime Reduction Systematic Review
+  Series No. 8. Speed cameras to reduce speeding traffic and road traffic
+  injuries*.
+- Brier, G. W. (1950). Verification of forecasts expressed in terms of
+  probability. *Monthly Weather Review*.
+- Murphy, A. H. (1973). A new vector partition of the probability score.
+  *Journal of Applied Meteorology*.
+</content>

@@ -3,7 +3,7 @@ title: "Talvi, osa 4: Jäätynyt maa töissä: metsä, jäätiet ja poro"
 subtitle: "Pakkanen on metsäkoneen ja rekan tie. Kuinka paljon puuta korjataan pakkasen varassa, kuinka monta päivää pohjoisen jäätiet ovat auki ja mitä jäätävät talvet tekevät poroille?"
 date: "2026-12-22"
 author: "Kristian Vepsäläinen"
-categories: [talvi, avoin data, metsä, liikenne, poro, bayesilaiset menetelmät, vastaskenaariot]
+categories: [talvi, avoin data, metsä, liikenne, poro, bayesilaiset menetelmät, vastaskenaariot, counterfactual]
 lang: fi
 draft: true
 freeze: auto

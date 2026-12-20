@@ -1,0 +1,518 @@
+---
+title: "Talvi, osa 4: Jäätynyt maa töissä: metsä, jäätiet ja poro"
+subtitle: "Pakkanen on metsäkoneen ja rekan tie. Kuinka paljon puuta korjataan pakkasen varassa, kuinka monta päivää pohjoisen jäätiet ovat auki ja mitä jäätävät talvet tekevät poroille?"
+date: "2026-12-22"
+author: "Kristian Vepsäläinen"
+categories: [talvi, avoin data, metsä, liikenne, poro, bayesilaiset menetelmät, vastaskenaariot, counterfactual]
+lang: fi
+draft: true
+freeze: auto
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Näytä koodi"
+    fig-width: 9
+    fig-height: 6
+---
+
+```{r}
+#| label: setup
+#| include: false
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+  library(knitr)
+  library(lubridate)
+  library(qs2)
+  library(here)
+})
+source(here("R", "talvi", "talvi-helpers.R"))
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+
+theme_set(theme_minimal(base_size = 12) +
+            theme(panel.grid.minor = element_blank(), plot.title.position = "plot"))
+fmt  <- function(x, d = 0) formatC(x, format = "f", digits = d, big.mark = " ", decimal.mark = ",")
+pros <- function(b) 100 * (exp(b) - 1)
+p_txt <- function(p) if (is.na(p)) "ei laskettavissa" else if (p < 0.001) "alle 0,001" else fmt(p, 3)
+vali <- function(x, d = 1) paste0(fmt(median(x), d), " (", fmt(quantile(x, 0.05), d), " … ", fmt(quantile(x, 0.95), d), ")")
+SKEN <- c("S1 lauha talvi", "S2 kova talvi", "S3 2050-talvi")
+```
+
+```{r}
+#| label: data
+#| include: false
+hk    <- qd_read(here("data", "talvi", "luke_hakkuut_kk.qs2"))
+hm    <- qd_read(here("data", "talvi", "luke_hakkuut_maakunta.qs2"))
+jt    <- qd_read(here("data", "talvi", "nwt_talvitiet.qs2"))
+kausi <- qd_read(here("data", "talvi", "talvi_kausi.qs2"))
+vaesto <- qd_read(here("data", "talvi", "maakunta_vaesto.qs2"))
+stopifnot(all(c("Omistajaryhmä", "tieto", "pvm", "arvo") %in% names(hk)),
+          all(c("Maakunta", "Omistajaryhmä", "tieto", "pvm", "arvo") %in% names(hm)),
+          all(c("tie", "tyyppi", "kausi_alku", "auki_pv", "avaus_pv") %in% names(jt)))
+
+# --- Hakkuusarjat kuukausittain ---------------------------------------------
+puhdista <- function(x) sub("^\\.+", "", x)
+hk <- hk |> mutate(Omistajaryhmä = puhdista(Omistajaryhmä), tieto = puhdista(tieto))
+SARJAT <- tribble(
+  ~sarja,                         ~omistaja,                    ~laji,
+  "Kaikki hakkuut",               "YHTEENSÄ (omistajaryhmät)",  "YHTEENSÄ (puutavaralajit)",
+  "Mäntykuitupuu",                "YHTEENSÄ (omistajaryhmät)",  "Mäntykuitupuu",
+  "Kuusikuitupuu",                "YHTEENSÄ (omistajaryhmät)",  "Kuusikuitupuu",
+  "Lehtikuitupuu",                "YHTEENSÄ (omistajaryhmät)",  "Lehtikuitupuu",
+  "Mäntytukki",                   "YHTEENSÄ (omistajaryhmät)",  "Mäntytukki",
+  "Kuusitukki",                   "YHTEENSÄ (omistajaryhmät)",  "Kuusitukki",
+  "Yksityismetsät",               "Yksityismetsät",             "YHTEENSÄ (puutavaralajit)",
+  "Metsäteollisuus ja valtio",    "Metsäteollisuus ja valtio",  "YHTEENSÄ (puutavaralajit)"
+)
+hak <- SARJAT |>
+  inner_join(hk, by = c(omistaja = "Omistajaryhmä", laji = "tieto")) |>
+  filter(!is.na(arvo)) |>
+  select(sarja, pvm, arvo)
+stopifnot(n_distinct(hak$sarja) == nrow(SARJAT), !anyDuplicated(hak[c("sarja", "pvm")]))
+HAK_ALKU <- min(hak$pvm)
+
+# --- Hakkuilla painotettu sää ---------------------------------------------------
+# Painot: maakuntien osuus teollisuuspuun hakkuista (keskiarvo kaikista
+# maakuntavuosista). Luke käyttää nimiä "Uusimaa" ja "Ahvenanmaa".
+hm <- hm |> mutate(Omistajaryhmä = puhdista(Omistajaryhmä), tieto = puhdista(tieto))
+nimet <- vaesto |> select(alue, alue_nimi) |>
+  mutate(Maakunta = case_when(alue == "FI1B1" ~ "Uusimaa", alue == "FI200" ~ "Ahvenanmaa", TRUE ~ alue_nimi))
+painot <- hm |>
+  filter(grepl("^YHTEENSÄ", Omistajaryhmä), grepl("^YHTEENSÄ", tieto), Maakunta != "KOKO MAA") |>
+  inner_join(nimet, by = "Maakunta") |>
+  group_by(alue_id = alue, Maakunta) |>
+  summarise(hakkuut = mean(arvo, na.rm = TRUE), .groups = "drop") |>
+  mutate(hakkuut = coalesce(hakkuut, 0), osuus = hakkuut / sum(hakkuut))
+stopifnot(nrow(painot) >= 17, abs(sum(painot$osuus) - 1) < 1e-9)
+
+kausi_fi <- kausi |> filter(lahde == "fmi") |> mutate(alue_id = alue)
+alue_mittari <- function(d, mittari) alue_sarja(d, mittari) |> rename(!!mittari := y) |> select(-n_asemat)
+saa_fi <- alue_mittari(kausi_fi, "fdd") |>
+  full_join(alue_mittari(kausi_fi, "lumipaivat"), by = c("alue_id", "kausi_alku"))
+painotettu <- function(d, w, vars) {
+  d |> inner_join(w, by = "alue_id") |>
+    group_by(kausi_alku) |>
+    summarise(across(all_of(vars), \(x) if (sum(osuus[!is.na(x)]) >= 0.9)
+      sum(x * osuus, na.rm = TRUE) / sum(osuus[!is.na(x)]) else NA_real_), .groups = "drop")
+}
+metsasaa <- painotettu(saa_fi, painot |> select(alue_id, osuus), c("fdd", "lumipaivat"))
+stopifnot(sum(!is.na(metsasaa$fdd)) >= 50)
+
+# --- Yhteiset vertailutalvet (samat säännöt kuin sarjan ensimmäisessä osassa) -
+# S0 = 1991–2020 keskiarvo, S1 = pienin pakkasmäärä 1991–2025, S2 = pakkasmäärä
+# lähimpänä 90. persentiiliä, S3 = S0 + pitkän aikavälin trendi 2005 -> 2050.
+vertailutalvet <- function(d, muuttuja) {
+  d <- d |> filter(!is.na(.data[[muuttuja]]), !is.na(fdd))
+  v <- d |> filter(kausi_alku %in% 1991:2025)
+  s0 <- mean(d[[muuttuja]][d$kausi_alku %in% 1991:2020])
+  s1 <- v |> slice_min(fdd, n = 1, with_ties = FALSE)
+  s2 <- v |> slice_min(abs(fdd - quantile(v$fdd, 0.9)), n = 1, with_ties = FALSE)
+  tr <- bayes_lm(cbind(vakio = 1, t = (d$kausi_alku - 1990) / 10), d[[muuttuja]])$b[, "t"] * 4.5
+  list(s0 = s0,
+       arvot = tibble(skenaario = SKEN,
+                      kausi = c(talvikausi_nimi(s1$kausi_alku), talvikausi_nimi(s2$kausi_alku), "trendi vuoteen 2050"),
+                      arvo = list(s1[[muuttuja]], s2[[muuttuja]], s0 + tr)))
+}
+```
+
+Kun maa jäätyy, Suomi saa käyttöönsä tieverkon, jota kesällä ei ole. Metsäkone pääsee suolle, rekka kulkee metsäautotiellä, joka keväällä upottaa, ja Kanadan pohjoisessa järvistä tulee valtateitä. Pakkanen on siis myös tuotannontekijä. Sen arvo ei näy missään taseessa ennen kuin se puuttuu.
+
+Tässä kirjoituksessa mitataan kolmea elinkeinoa, jotka nojaavat jäätyneeseen maahan:
+
+1. **Metsä.** Siirtyykö puunkorjuu pois talvesta, kun talvi on lauha?
+2. **Jäätiet.** Kuinka monta päivää Luoteisterritorioiden talvitiet ja jääsillat ovat auki kylmänä ja lauhana talvena?
+3. **Poro.** Kuinka usein Lapissa on talvia, jolloin vesisade jäädyttää laitumet, ja miten tämä todennäköisyys muuttuu?
+
+# Metsä: puunkorjuu odottaa pakkasta
+
+```{r}
+#| label: fig-hakkuuprofiili
+#| fig-height: 5
+#| fig-cap: "Kuinka suuri osa vuoden hakkuista tehdään kunakin kuukautena. Keskiarvo kaikista aineiston vuosista."
+profiili <- hak |>
+  filter(sarja %in% c("Mäntykuitupuu", "Kuusitukki", "Kaikki hakkuut")) |>
+  group_by(sarja, v = year(pvm)) |> filter(n() == 12L) |>
+  mutate(osuus = 100 * arvo / sum(arvo)) |>
+  group_by(sarja, kk = month(pvm)) |> summarise(osuus = mean(osuus), .groups = "drop")
+ggplot(profiili, aes(kk, osuus, colour = sarja)) +
+  geom_hline(yintercept = 100 / 12, colour = "grey60", linetype = 2) +
+  geom_line(linewidth = 1) + geom_point() +
+  scale_x_continuous(breaks = 1:12, labels = c("tam", "hel", "maa", "huh", "tou", "kes", "hei", "elo", "syy", "lok", "mar", "jou")) +
+  scale_colour_manual(values = c("Kaikki hakkuut" = "black", "Mäntykuitupuu" = "#2171b5", "Kuusitukki" = "#d6604d"), name = NULL) +
+  labs(x = NULL, y = "% vuoden hakkuista", title = "Metsä hakataan talvella",
+       subtitle = "Katkoviiva: tasainen jako (1/12 vuodesta)") +
+  theme(legend.position = "top")
+talvi_osuus <- hak |> filter(sarja == "Kaikki hakkuut") |>
+  group_by(v = year(pvm)) |> filter(n() == 12L) |>
+  summarise(o = sum(arvo[month(pvm) %in% 1:3]) / sum(arvo)) |> summarise(o = 100 * mean(o)) |> pull(o)
+```
+
+**Miten kuvaa luetaan?** Viiva kertoo, kuinka monta prosenttia koko vuoden hakkuista tehdään kunakin kuukautena. Jos hakkuut jakautuisivat tasan, jokainen piste olisi katkoviivalla. Tammi–maaliskuussa hakataan keskimäärin `r fmt(talvi_osuus)` % vuoden puusta, vaikka kuukausia on vain neljännes. Huhti- ja toukokuussa käyrä romahtaa: maa sulaa, metsäautotiet pehmenevät, ja raskaat koneet ja rekat jäävät odottamaan.
+
+Mäntykuitupuu on kiinnostavin puutavaralaji, koska sitä korjataan paljon ojitetuilta soilta. Turvemaa kantaa raskaan koneen vasta, kun se on jäätynyt. Kuusitukki taas kasvaa yleensä kovalla kivennäismaalla, joten sitä voi korjata myös kesällä.
+
+::: {.callout-note}
+## Faktalaatikko: mitä routa kantaa?
+
+Ilmatieteen laitoksen, Luonnonvarakeskuksen ja Itä-Suomen yliopiston tutkijat mallinsivat, miten maan kantavuus talvella muuttuu Suomessa ilmaston lämmetessä. Heidän mukaansa jo 20 senttimetrin routa tai 40 senttimetrin painunut lumikerros riittää kantamaan puunkorjuukoneen, ja noin 60 % Suomen hakkuista tehdään roudan aikana. Laajan ilmastomallijoukon perusteella hyvän talvikantavuuden aika lyhenee vuosisadan puoliväliin mennessä todennäköisesti noin kuukaudella. Vuosisadan jälkipuoliskolla ojitetuilla soilla ei Etelä- ja Länsi-Suomessa välttämättä ole routaa useimpina talvina lainkaan.
+
+*Lähde: Lehtonen, I., Venäläinen, A., Kämäräinen, M., Asikainen, A., Laitila, J., Anttila, P. & Peltola, H. (2019). Projected decrease in wintertime bearing capacity on different forest and soil types in Finland under a warming climate. Hydrology and Earth System Sciences 23, 1611–1631.*
+:::
+
+## Asetelma: pakkastalvi luonnollisena kokeena
+
+```{r}
+#| label: hakkuumittarit
+# Kullekin talvelle (kausi_alku = syksyn vuosi):
+#  talvikorjuu  = joulu–maaliskuu
+#  syksy        = edeltävä syys–marraskuu (kysyntä ennen talvea)
+#  kesä         = seuraava huhti–elokuu
+kk_summa <- function(d, alku, kuukausia) {
+  map_dbl(alku, \(a) { k <- seq(a, by = "month", length.out = kuukausia)
+                       x <- d$arvo[match(k, d$pvm)]; if (anyNA(x)) NA_real_ else sum(x) })
+}
+talvet <- hak |>
+  group_by(sarja) |>
+  group_modify(\(d, k) {
+    vv <- seq(year(min(d$pvm)), year(max(d$pvm)))
+    tibble(kausi_alku = vv,
+           syksy = kk_summa(d, as.Date(sprintf("%d-09-01", vv)), 3),
+           talvi = kk_summa(d, as.Date(sprintf("%d-12-01", vv)), 4),
+           kesa  = kk_summa(d, as.Date(sprintf("%d-04-01", vv + 1L)), 5))
+  }) |> ungroup() |>
+  filter(!is.na(syksy), !is.na(talvi)) |>
+  mutate(ajoitus = log(talvi / syksy), kompensaatio = log(kesa / syksy)) |>
+  inner_join(metsasaa, by = "kausi_alku") |>
+  filter(!is.na(fdd)) |>
+  mutate(t = (kausi_alku - 2015) / 10, fdd100 = fdd / 100)
+stopifnot(nrow(talvet) > 0, all(is.finite(talvet$ajoitus)))
+n_talvia <- n_distinct(talvet$kausi_alku)
+talvivali <- paste(talvikausi_nimi(range(talvet$kausi_alku)), collapse = "–")
+```
+
+Hakkuiden määrää ohjaa ennen kaikkea puun kysyntä: kun sellu ja sahatavara käyvät kaupaksi, metsiä hakataan enemmän. Siksi talven hakkuita ei verrata suoraan toisiin talviin, vaan **saman vuoden syksyyn**. Mittari on talvikorjuu (joulu–maaliskuu) suhteessa edeltävään syys–marraskuuhun. Syksyllä metsäyhtiöt ovat jo päättäneet, paljonko puuta ne tarvitsevat, mutta talven sää ei ole vielä tiedossa. Jos talvi on lauha, osa suunnitellusta talvikorjuusta jää tekemättä tai siirtyy.
+
+Toinen mittari kertoo, **korvataanko menetys myöhemmin**: seuraavan huhti–elokuun hakkuut suhteessa samaan syksyyn. Jos lauhan talven jälkeen hakataan kesällä enemmän, puu vain siirtyy talvesta kesään.
+
+Sää mitataan **pakkasmäärällä**: talven pakkasasteiden summa. Jos talvessa on esimerkiksi 10 päivää, joiden keskilämpötila on −5 astetta, niistä kertyy 50 pakkasmäärän astetta. Pakkasmäärä kuvaa hyvin, kuinka syvälle routa ehtii. Koska puuta hakataan eniten Itä- ja Pohjois-Suomessa, maakuntien pakkasmäärät painotetaan niiden osuudella teollisuuspuun hakkuista. Pohjois-Pohjanmaan ja Lapin pakkaset painavat siis enemmän kuin Uudenmaan. Aineistossa on `r n_talvia` talvea (`r talvivali`).
+
+```{r}
+#| label: fig-hakkuu-fdd
+#| fig-height: 5
+#| fig-cap: "Mäntykuitupuun talvikorjuu suhteessa edeltävään syksyyn ja talven pakkasmäärä. Jokainen piste on yksi talvi."
+talvet |> filter(sarja == "Mäntykuitupuu") |>
+  ggplot(aes(fdd, 100 * exp(ajoitus))) +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", linewidth = 0.8) +
+  geom_text(aes(label = talvikausi_nimi(kausi_alku)), size = 3, colour = "#2171b5") +
+  labs(x = "Pakkasmäärä (°C·vrk, hakkuilla painotettu)", y = "Talvikorjuu, % syksyn hakkuista",
+       title = "Kylmä talvi, enemmän puuta suolta?")
+```
+
+**Miten kuvaa luetaan?** Jokainen merkintä on yksi talvi. Vaaka-akselilla on talven pakkasmäärä: oikealla kylmät ja vasemmalla lauhat talvet. Pystyakselilla on joulu–maaliskuun mäntykuitupuun korjuu prosentteina edeltävän syksyn korjuusta. Jos viiva nousee oikealle, kylmänä talvena saadaan korjattua enemmän.
+
+```{r}
+#| label: hakkuumallit
+hak_mallit <- talvet |>
+  pivot_longer(c(ajoitus, kompensaatio), names_to = "mittari", values_to = "y") |>
+  filter(!is.na(y)) |>
+  group_by(sarja, mittari) |>
+  filter(n() >= 10) |>
+  group_modify(\(d, k) {
+    f <- bayes_lm(cbind(vakio = 1, t = d$t, fdd100 = d$fdd100), d$y)
+    b <- f$b[, "fdd100"]
+    # Tukeva lisätesti: kylmät vs. lauhat talvet (mediaanin mukaan), Wilcoxon + Hodges–Lehmann
+    kylma <- d$fdd >= median(d$fdd)
+    w <- tryCatch(suppressWarnings(wilcox.test(d$y[kylma], d$y[!kylma], conf.int = TRUE, exact = FALSE)),
+                  error = \(e) NULL)
+    tibble(n = nrow(d), med = median(pros(b)), q05 = quantile(pros(b), 0.05), q95 = quantile(pros(b), 0.95),
+           p_pos = mean(b > 0), p = unname(f$p_arvo["fdd100"]),
+           hl = if (is.null(w)) NA_real_ else pros(unname(w$estimate)),
+           p_w = if (is.null(w)) NA_real_ else w$p.value, draws = list(b))
+  }) |>
+  group_by(mittari) |>
+  mutate(p_holm = p.adjust(p, "holm"), p_w_holm = p.adjust(p_w, "holm")) |>
+  ungroup()
+m_kaikki <- hak_mallit |> filter(sarja == "Kaikki hakkuut", mittari == "ajoitus")
+m_manty  <- hak_mallit |> filter(sarja == "Mäntykuitupuu", mittari == "ajoitus")
+m_kuusit <- hak_mallit |> filter(sarja == "Kuusitukki", mittari == "ajoitus")
+m_komp   <- hak_mallit |> filter(sarja == "Kaikki hakkuut", mittari == "kompensaatio")
+stopifnot(nrow(m_kaikki) == 1L, nrow(m_manty) == 1L)
+fdd_sd <- sd(metsasaa$fdd[metsasaa$kausi_alku >= 1991], na.rm = TRUE)
+```
+
+```{r}
+#| label: fig-hakkuumallit
+#| fig-height: 6
+#| fig-cap: "Sadan pakkasmääräasteen lisäys: vaikutus talvikorjuuseen suhteessa syksyyn (ajoitus) ja seuraavan kesän korjuuseen suhteessa syksyyn (kompensaatio). Piste on mediaani ja viiva 90 %:n uskottavuusväli."
+hak_mallit |>
+  mutate(mittari = recode(mittari, ajoitus = "Talvikorjuu vs. syksy", kompensaatio = "Seuraava kesä vs. syksy")) |>
+  ggplot(aes(y = reorder(sarja, med))) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_linerange(aes(xmin = q05, xmax = q95), linewidth = 1, colour = "#2171b5") +
+  geom_point(aes(x = med), size = 2, colour = "#2171b5") +
+  facet_wrap(~ mittari, scales = "free_x") +
+  labs(x = "Muutos (%), kun pakkasmäärä kasvaa 100 °C·vrk", y = NULL,
+       title = "Kuinka paljon pakkanen kasvattaa talven puunkorjuuta?")
+```
+
+```{r}
+#| label: hakkuutaulu
+kable(hak_mallit |>
+        arrange(mittari, desc(med)) |>
+        transmute(mittari = recode(mittari, ajoitus = "talvi vs. syksy", kompensaatio = "kesä vs. syksy"),
+                  sarja, talvia = n,
+                  `+100 °C·vrk, % (90 % väli)` = paste0(fmt(med, 1), " (", fmt(q05, 1), " … ", fmt(q95, 1), ")"),
+                  `P(> 0)` = paste0(fmt(100 * p_pos), " %"),
+                  `p (Holm)` = map_chr(p_holm, p_txt),
+                  `kylmät vs. lauhat, %` = fmt(hl, 1),
+                  `p Wilcoxon (Holm)` = map_chr(p_w_holm, p_txt)),
+      align = "llrlrrrr",
+      caption = "Pakkasmäärän vaikutus hakkuisiin. Vasemmat sarakkeet: bayesilainen malli, jossa mukana pitkän aikavälin suuntaus. Oikeat sarakkeet: kylmimmän ja lauhimman puoliskon talvien ero (Hodges–Lehmann) ja Wilcoxonin testi.")
+```
+
+**Testien valinta.** Päämalli on bayesilainen regressio, jossa mittaria selitetään pakkasmäärällä ja pitkän aikavälin suuntauksella. Siitä saadaan todennäköisyys sille, että pakkanen kasvattaa talvikorjuuta, ja samalla klassinen p-arvo. Koska talvia on vähän, lisäsin rinnalle testin, joka ei oleta mitään tulosten jakaumasta: talvet jaetaan kylmempään ja lauhempaan puoliskoon, ja Wilcoxonin testi vertaa niitä. Hodges–Lehmann-luku kertoo, kuinka paljon kylmien talvien mittari on tyypillisesti suurempi. Kummankin testin p-arvot on korjattu Holmin menetelmällä, koska puutavaralajeja on useita.
+
+**Tulos.** Kun pakkasmäärä kasvaa sadalla asteella, kaikkien hakkuiden talvikorjuu suhteessa syksyyn muuttuu `r fmt(m_kaikki$med, 1)` % (90 %:n väli `r fmt(m_kaikki$q05, 1)` … `r fmt(m_kaikki$q95, 1)` %, todennäköisyys kasvulle `r fmt(100 * m_kaikki$p_pos)` %). Mäntykuitupuulla muutos on `r fmt(m_manty$med, 1)` % ja kuusitukilla `r if (nrow(m_kuusit)) fmt(m_kuusit$med, 1) else "ei arvioitavissa"` %. Sadan asteen ero on tavallinen: pakkasmäärän keskihajonta talvesta toiseen on vuodesta 1991 ollut noin `r fmt(fdd_sd)` astetta. `r if (nrow(m_komp)) paste0("Seuraavan kesän korjuu muuttuu ", fmt(m_komp$med, 1), " % (", fmt(m_komp$q05, 1), " … ", fmt(m_komp$q95, 1), " %). Jos luku on negatiivinen, lauhan talven jälkeen kesällä hakataan enemmän, eli talvella korjaamatta jäänyt puu korjataan myöhemmin.") else ""`
+
+<!-- TARKISTA renderöinnin jälkeen: tulkinta (siirtyykö vai katoaako talvikorjuu, mäntykuitu vs. kuusitukki) lukujen mukaan. -->
+
+# Jäätiet: pohjoisen väliaikainen tieverkko
+
+```{r}
+#| label: jaatiedata
+nt_saa <- kausi |> filter(alue == "CA-NT") |> mutate(alue_id = alue) |>
+  alue_mittari("fdd") |> select(kausi_alku, fdd)
+stopifnot(nrow(nt_saa) >= 40)
+jt2 <- jt |>
+  inner_join(nt_saa, by = "kausi_alku") |>
+  filter(!is.na(fdd), !is.na(auki_pv)) |>
+  mutate(t = (kausi_alku - 2012) / 10, fdd100 = fdd / 100)
+stopifnot(nrow(jt2) > 300)
+jt_mallit <- jt2 |>
+  mutate(ryhma = recode(tyyppi, talvitie = "Talvitiet (13)", jaasilta = "Jääsillat (5)", kaivostie = "Kaivosten jäätie")) |>
+  pivot_longer(c(auki_pv, avaus_pv), names_to = "mittari", values_to = "y") |>
+  filter(!is.na(y)) |>
+  group_by(ryhma, mittari) |>
+  group_modify(\(d, k) {
+    X <- if (n_distinct(d$tie) > 1) cbind(model.matrix(~ 0 + tie, d), t = d$t, fdd100 = d$fdd100)
+         else cbind(vakio = 1, t = d$t, fdd100 = d$fdd100)
+    f <- bayes_lm(X, d$y)
+    b <- f$b[, "fdd100"]
+    tibble(havaintoja = nrow(d), teita = n_distinct(d$tie), med = median(b), q05 = quantile(b, 0.05),
+           q95 = quantile(b, 0.95), p_pos = mean(b > 0), p = unname(f$p_arvo["fdd100"]), draws = list(b))
+  }) |>
+  group_by(mittari) |> mutate(p_holm = p.adjust(p, "holm")) |> ungroup()
+jt_tv <- jt_mallit |> filter(grepl("^Talvitiet", ryhma), mittari == "auki_pv")
+jt_js <- jt_mallit |> filter(grepl("^Jääsillat", ryhma), mittari == "auki_pv")
+jt_kt <- jt_mallit |> filter(grepl("^Kaivos", ryhma), mittari == "auki_pv")
+jt_av <- jt_mallit |> filter(grepl("^Talvitiet", ryhma), mittari == "avaus_pv")
+nt_fdd_sd <- sd(nt_saa$fdd[nt_saa$kausi_alku >= 1991], na.rm = TRUE)
+```
+
+Kanadan Luoteisterritorioissa on noin 1 400 kilometriä talviteitä. Ne rakennetaan joka talvi uudestaan jäätyneiden järvien, jokien ja suon päälle. Monelle kylälle talvitie on ainoa maayhteys: sitä pitkin tuodaan polttoaine, rakennustarvikkeet ja koko vuoden tavarat. Kun tie ei ole auki, tavarat tuodaan lentokoneella moninkertaisella hinnalla.
+
+Luoteisterritorioiden infrastruktuuriministeriö julkaisee joka vuosi liikenneraportin, jossa ovat jokaisen talvitien ja jääsillan avaus- ja sulkemispäivät. Purin raportin taulukon koneluettavaksi. Mukana on 13 yleistä talvitietä, 5 jääsiltaa joiden yli kulkee valtatie, ja maailman pisin raskaan liikenteen jäätie, Tibbitt–Contwoyto, joka huoltaa timanttikaivoksia. Talvia on 25 (2000/01–2024/25). Sää on Luoteisterritorioiden pakkasmäärä sarjan ensimmäisen osan sääasemilta.
+
+```{r}
+#| label: fig-jaatiet
+#| fig-height: 5.5
+#| fig-cap: "Talviteiden ja jääsiltojen aukiolopäivät ja Luoteisterritorioiden talven pakkasmäärä. Ohut viiva on yksi tie, paksu viiva kaikkien yhteinen suunta."
+ggplot(jt2, aes(fdd, auki_pv)) +
+  geom_line(aes(group = tie), stat = "smooth", method = "lm", formula = y ~ x, colour = "grey70", alpha = 0.8) +
+  geom_point(size = 0.8, colour = "grey50") +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "#2171b5", linewidth = 1.2, se = FALSE) +
+  facet_wrap(~ recode(tyyppi, talvitie = "Talvitiet", jaasilta = "Jääsillat", kaivostie = "Kaivosten jäätie")) +
+  labs(x = "Pakkasmäärä (°C·vrk)", y = "Päiviä auki", title = "Mitä kylmempi talvi, sitä pidempään tie on auki?")
+```
+
+**Miten kuvaa luetaan?** Jokainen piste on yhden tien yksi talvi. Vaaka-akselilla on talven pakkasmäärä ja pystyakselilla päivät, jotka tie oli auki. Harmaat viivat näyttävät jokaisen tien oman suunnan, sininen viiva kaikkien yhteisen.
+
+```{r}
+#| label: jaatietaulu
+kable(jt_mallit |>
+        arrange(mittari, ryhma) |>
+        transmute(mittari = recode(mittari, auki_pv = "päiviä auki", avaus_pv = "avauspäivä (päivää 1.10. jälkeen)"),
+                  ryhmä = ryhma, `havaintoja` = havaintoja,
+                  `+100 °C·vrk, päivää (90 % väli)` = paste0(fmt(med, 1), " (", fmt(q05, 1), " … ", fmt(q95, 1), ")"),
+                  `P(> 0)` = paste0(fmt(100 * p_pos), " %"), `p (Holm)` = map_chr(p_holm, p_txt)),
+      align = "llrlrr",
+      caption = "Pakkasmäärän vaikutus talviteiden aukioloon. Mallissa on jokaiselle tielle oma taso ja yhteinen pitkän aikavälin suuntaus.")
+```
+
+Mallissa jokaisella tiellä on oma tasonsa, koska lyhyt kylätie ja pitkä jääsilta eivät ole vertailukelpoisia keskenään. Pakkasmäärän vaikutus on yhteinen, ja se kertoo, kuinka monta päivää enemmän tie on auki, kun talvessa on sata pakkasmäärän astetta enemmän.
+
+`r paste0("Yleisillä talviteillä sata pakkasmäärän astetta lisää pidentää aukioloa ", fmt(jt_tv$med, 1), " päivällä (90 %:n väli ", fmt(jt_tv$q05, 1), " … ", fmt(jt_tv$q95, 1), "). Jääsilloilla muutos on ", fmt(jt_js$med, 1), " päivää. Luoteisterritorioissa pakkasmäärän tavallinen vaihtelu talvesta toiseen on noin ", fmt(nt_fdd_sd), " astetta. Kaivosten jäätiellä vaikutus on ", fmt(jt_kt$med, 1), " päivää (", fmt(jt_kt$q05, 1), " … ", fmt(jt_kt$q95, 1), "): sen aukiolo on käytännössä sidottu kalenteriin, sillä tie avataan helmikuun alussa ja suljetaan maaliskuun lopussa lähes joka vuosi. Kaivosyhtiöt ovat siis rakentaneet toimintansa niin, että ne pärjäävät tavallisen lauhan talven yli. Sääriski näkyy vasta, jos jää ei kanna lainkaan.")`
+
+<!-- TARKISTA renderöinnin jälkeen: avauspäivämallin (jt_av) suunta ja tulkinta. -->
+
+::: {.callout-note}
+## Faktalaatikko: maailman pisimmän jäätien loppu
+
+Tibbitt–Contwoyto-talvitie on satoja kilometrejä pitkä, ja suurin osa siitä kulkee jäätyneiden järvien päällä. Tutkijat mallinsivat vuonna 2026, miten ilmastonmuutos vaikuttaa tien avaus- ja sulkemispäiviin. Avaamista ohjaa pakkasmäärä ja sulkemista kevään säteily. Heidän mukaansa tien käyttökausi lyhenee niin, että raskas liikenne ei ole enää mahdollista vuoteen 2080 mennessä, ja tie katoaa ennen vuosisadan loppua. Tutkijat kytkevät tämän työpaikkojen ja bruttokansantuotteen menetyksiin Luoteisterritorioissa.
+
+*Lähde: Song, J., Sparrow, S. & Wallom, D. (2026). Cold Regions Science and Technology 248, 104952. https://doi.org/10.1016/j.coldregions.2026.104952*
+:::
+
+# Poro: jäätävä talvi lukitsee laitumen
+
+```{r}
+#| label: poro
+# Lapin maakunnan tyypillinen sääasema: talvet, joina satoi vettä lumen päälle.
+lappi <- kausi_fi |> filter(alue_id == "FI1D7") |>
+  alue_mittari("vesisade_lumelle") |> select(kausi_alku, ros = vesisade_lumelle) |>
+  filter(!is.na(ros))
+stopifnot(nrow(lappi) >= 40)
+# Jäätävä talvi: niin monta vesisadepäivää lumelle, että vertailujakson
+# 1961–1990 talvista vain joka seitsemäs ylitti sen.
+raja <- quantile(lappi$ros[lappi$kausi_alku %in% 1961:1990], 1 - 1 / 7, names = FALSE)
+pf <- bayes_lm(cbind(vakio = 1, t = (lappi$kausi_alku - 1990) / 10), lappi$ros)
+residuaalit <- lappi$ros - drop(cbind(1, (lappi$kausi_alku - 1990) / 10) %*% pf$b_hat)
+# Todennäköisyys ylittää raja, kun keskitaso on arvonnan mukainen ja vaihtelu
+# talvesta toiseen otetaan havaituista poikkeamista.
+p_jaatava <- function(vuosi) {
+  taso <- pf$b[, "vakio"] + pf$b[, "t"] * (vuosi - 1990) / 10
+  map_dbl(taso, \(m) mean(m + residuaalit >= raja))
+}
+poro_p <- tibble(ajankohta = c("1975", "2025", "2050"),
+                 p = list(p_jaatava(1975), p_jaatava(2025), p_jaatava(2050)))
+HELLE_LASKU <- 0.49   # vasontaprosentin lasku jäätävänä talvena (Helle & Kojola 2008)
+pp <- function(i) 100 * poro_p$p[[i]]
+```
+
+Porot elävät talvella maajäkälällä, jonka ne kaivavat lumen alta. Jos talven keskellä sataa vettä ja pakkanen palaa, lumeen tai maan pintaan syntyy jääkerros, jonka läpi poro ei pääse. Silloin poronhoitajan on ruokittava eloporoja, tai ne heikkenevät ja vasoja syntyy vähemmän. Paliskuntain yhdistys kertoo tilastokatsauksessaan, että vuosien 2020–2022 poikkeukselliset talvet aiheuttivat katovuosia, ja talven 2019–20 jälkeen teurasmäärät romahtivat.
+
+Porojen paliskuntakohtaisia tilastoja ei ole saatavilla avoimena datana, joten porojen omaa mallia en voi tehdä. Voin kuitenkin mitata säätä, jonka tutkimus tietää poroille haitalliseksi. Lapin tyypilliseltä sääasemalta lasketaan jokaiselle talvelle päivät, joina maassa on lunta, lämpötila nousee nollan yli ja sataa vettä. **Jäätäväksi talveksi** kutsun talvea, jona tällaisia päiviä on niin monta, että vertailujakson 1961–1990 talvista vain joka seitsemäs yltää samaan. Raja on `r fmt(raja)` päivää.
+
+Miksi juuri joka seitsemäs? Koska Lapin tunturialueen poroelon pitkässä tutkimusaineistossa jäätäviä talvia oli keskimäärin joka seitsemäs vuosi (faktalaatikko alla). Määritelmä pitää siis vertailujakson jäätävien talvien yleisyyden samana kuin tutkimuksessa.
+
+```{r}
+#| label: fig-poro
+#| fig-height: 4.5
+#| fig-cap: "Vesisadepäivät lumen päälle Lapin tyypillisellä sääasemalla. Katkoviiva on jäätävän talven raja."
+ggplot(lappi, aes(kausi_alku, ros)) +
+  geom_hline(yintercept = raja, linetype = 2, colour = "#d6604d") +
+  geom_col(aes(fill = ros >= raja), width = 0.8) +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", linewidth = 0.8, se = FALSE) +
+  scale_fill_manual(values = c(`FALSE` = "grey70", `TRUE` = "#d6604d"), labels = c("tavallinen", "jäätävä"), name = NULL) +
+  labs(x = "Syksy, josta talvi alkaa", y = "Päiviä talvessa", title = "Vesisade lumelle Lapissa") +
+  theme(legend.position = "top")
+```
+
+**Miten kuvaa luetaan?** Jokainen pylväs on yksi talvi, ja sen korkeus on niiden päivien määrä, joina satoi vettä lumen päälle. Punaiset pylväät ylittävät jäätävän talven rajan. Musta viiva näyttää pitkän aikavälin suunnan.
+
+Mallin mukaan jäätävän talven todennäköisyys oli 1970-luvulla `r vali(pp(1), 0)` % ja on nyt `r vali(pp(2), 0)` %. Jos kehitys jatkuu samaan tahtiin, se on vuonna 2050 `r vali(pp(3), 0)` % (suluissa 90 %:n väli). Jos jäätävä talvi pudottaa vasojen määrää noin puolella, kuten tutkimuksessa, se tarkoittaa, että keskimääräisestä vasatuotosta menetetään jäätävien talvien vuoksi nyt noin `r fmt(HELLE_LASKU * median(pp(2)))` % ja vuonna 2050 noin `r fmt(HELLE_LASKU * median(pp(3)))` %. Laskelma on karkea: se olettaa, että poronhoito ei sopeudu esimerkiksi lisäruokinnalla, mikä todellisuudessa vähentää menetystä mutta maksaa.
+
+::: {.callout-note}
+## Faktalaatikko: sää ja poro
+
+- **Jääkerros puolittaa vasat.** Suomalaistutkijat seurasivat Lapin tunturialueella laiduntavaa porotokkaa vuosina 1959–2000. Jäätäviä talvia oli keskimäärin joka seitsemäs vuosi, ja ne pudottivat vasojen määrää vaadinta kohden 49 %. Myös myöhäinen lumen sulaminen vähensi vasoja. *Helle, T. & Kojola, I. (2008). Demographics in an alpine reindeer herd: effects of density and winter weather. Ecography 31, 221–230.*
+- **Runsas lumi ja helle verottavat.** Pohjois-Suomen neljällä alueella vuosina 1962–1987 runsas lumen kertyminen heikensi porojen eloonjäämistä Sodankylässä ja Ivalossa, ja kuuma kesä pienensi vasaprosenttia kaikilla metsäalueilla. *Kumpula, J. & Colpaert, A. (2003). Polar Research 22(2), 225–233.*
+- **Ilmasto ei ole ainoa tekijä.** Neljäntoista euraasialaisen poropopulaation 70 vuoden aineistossa porokantojen kehitys vaihteli paljon, ja paikalliset tekijät, kuten maankäyttö ja hoitokäytännöt, selittivät muutoksia usein enemmän kuin ilmasto. *Uboni, A. ym. (2016). Long-Term Trends and Role of Climate in the Population Dynamics of Eurasian Reindeer. PLOS ONE 11(6), e0158359.*
+:::
+
+# Vastaskenaariot
+
+```{r}
+#| label: skenaariot
+# Metsä: talvikorjuun muutos (1000 m³) suhteessa normaalitalveen
+vt_m <- vertailutalvet(metsasaa |> mutate(arvo = fdd), "fdd")
+talvi_m3 <- talvet |> filter(sarja == "Kaikki hakkuut") |> slice_max(kausi_alku, n = 5) |> summarise(m = mean(talvi)) |> pull(m)
+b_m <- m_kaikki$draws[[1]]
+metsa_tase <- vt_m$arvot |>
+  mutate(muutos = map(arvo, \(f) talvi_m3 * (exp(b_m * (f - vt_m$s0) / 100) - 1))) |>
+  select(skenaario, kausi, arvo, muutos)
+# Jäätiet: aukiolopäivien muutos yleisillä talviteillä
+vt_n <- vertailutalvet(nt_saa |> mutate(arvo = fdd), "fdd")
+b_n <- jt_tv$draws[[1]]
+jaatie_tase <- vt_n$arvot |>
+  mutate(muutos = map(arvo, \(f) b_n * (f - vt_n$s0) / 100)) |>
+  select(skenaario, kausi, arvo, muutos)
+yhteenveto <- bind_rows(
+  metsa_tase |> mutate(kohde = "Metsä: talvikorjuu, 1000 m³"),
+  jaatie_tase |> mutate(kohde = "Jäätiet: aukiolopäivät tietä kohden")
+) |>
+  mutate(fdd_txt = map_chr(arvo, \(a) fmt(median(a))),
+         muutos_txt = map_chr(muutos, \(m) vali(m, 0)))
+```
+
+```{r}
+#| label: skenaariotaulu
+kable(yhteenveto |> transmute(kohde, skenaario, talvi = kausi, `pakkasmäärä` = fdd_txt,
+                              `muutos normaalitalveen (90 % väli)` = muutos_txt),
+      align = "lllrr",
+      caption = paste0("Vertailutalvien vaikutus normaalitalveen (talvien 1991–2020 keskiarvo) verrattuna. Normaalitalven pakkasmäärä on Suomen metsissä ",
+                       fmt(vt_m$s0), " ja Luoteisterritorioissa ", fmt(vt_n$s0), " °C·vrk."))
+```
+
+Sarjan ensimmäisen osan vertailutalvet lasketaan tässä samoilla säännöillä: lauha talvi on lauhin havaittu talvi vuosina 1991–2026, kova talvi on talvi, jota kylmempiä on vain joka kymmenes vuosi, ja 2050-talvi jatkaa havaittua kehitystä. Metsissä vertailtava luku on tuhatta kuutiometriä joulu–maaliskuun korjuuta, kun normaalina talvena korjataan viime vuosien tasolla `r fmt(talvi_m3)` tuhatta kuutiometriä. Jäätiellä luku on päiviä, jotka keskimääräinen yleinen talvitie on auki.
+
+```{r}
+#| label: tase
+tase <- bind_rows(
+  metsa_tase |> select(skenaario, muutos) |> unnest_longer(muutos, indices_to = "draw") |>
+    transmute(alue = "FI", mittari = "talvikorjuu: kaikki hakkuut", skenaario, draw,
+              arvo_luonnollinen = muutos, yksikko = "1000 m³", euroa = NA_real_),
+  jaatie_tase |> select(skenaario, muutos) |> unnest_longer(muutos, indices_to = "draw") |>
+    transmute(alue = "CA-NT", mittari = "talvitien aukiolo", skenaario, draw,
+              arvo_luonnollinen = muutos, yksikko = "päivää tietä kohden", euroa = NA_real_),
+  tibble(ajankohta = c("2025", "2050"), p = poro_p$p[2:3]) |>
+    mutate(skenaario = c("S0 nykytaso", "S3 2050-talvi")) |>
+    select(skenaario, p) |> unnest_longer(p, indices_to = "draw") |>
+    transmute(alue = "FI1D7", mittari = "poro: jäätävän talven todennäköisyys", skenaario, draw,
+              arvo_luonnollinen = 100 * p, yksikko = "%", euroa = NA_real_)
+)
+stopifnot(!anyDuplicated(tase[c("alue", "mittari", "skenaario", "draw")]), all(is.finite(tase$arvo_luonnollinen)))
+tallenna_atom(tase, here("data", "talvi", "p04_tase_draws.qs2"))
+```
+
+<!-- TARKISTA renderöinnin jälkeen: skenaarioiden tulkintakappale lukujen mukaan. -->
+
+# Rajoitukset
+
+- **Kansallinen hakkuusarja.** Luke julkaisee kuukausittaiset hakkuut vain koko maan tasolla. Sää on siksi hakkuilla painotettu keskiarvo, joka sekoittaa Lapin ja Etelä-Suomen talvet. Tämä todennäköisesti heikentää havaittua yhteyttä.
+- **Kaksi tilastotaulua.** Kuukausihakkuut on koottu Luken arkistotaulusta (1981–2007) ja nykyisestä taulusta (2008 alkaen). Metsäteollisuuden ja valtion hakkuut yhdistettiin tilastossa vuoden 2008 alussa, joten ne käsitellään yhtenä ryhmänä koko jaksolla. Koska mittarit vertaavat talvea saman vuoden syksyyn, tilaston määritelmien pienet muutokset eivät juuri vaikuta niihin.
+- **Pakkasmäärä ei ole routa.** Paksu lumi eristää maata, jolloin kylmänäkään talvena routa ei aina synny. Routahavaintoja ei ole avoimena datana yhtä pitkältä ajalta.
+- **Jäätiet ovat yhden alueen tapaus.** Luoteisterritorioiden pakkasmäärä on koko alueen keskiarvo, vaikka tiet ovat satojen kilometrien päässä toisistaan.
+- **Poro ilman porodataa.** Poro-osio mittaa säätä, ei poroja. Vasojen menetyksen arvio perustuu yhteen tutkimukseen yhdeltä paliskunnalta, ja se olettaa, ettei lisäruokinta tai muu sopeutuminen vähennä menetystä.
+
+# Miten dataa ja analyysiä voi käyttää käytännössä?
+
+- **Metsäyhtiöt ja puunostajat** voivat ennustaa talven korjuukapasiteetin syksyn sääennusteista ja varautua lauhaan talveen siirtämällä turvemaiden leimikoita tai kasvattamalla kovan maan leimikoiden varantoa.
+- **Kunnat ja Väylävirasto** voivat käyttää pakkasmäärän ja metsäautoteiden kelirikon yhteyttä, kun ne priorisoivat alemman tieverkon perusparannuksia: kantava tie korvaa sitä, mitä routa ennen antoi ilmaiseksi.
+- **Pohjoisen alueiden suunnittelijat** voivat mitoittaa talviteiden varaan rakennetun huollon, kuten polttoainevarastot ja lentorahdin varabudjetin, aukiolopäivien jakauman mukaan eikä keskiarvon.
+- **Poronhoito ja maa- ja metsätalousministeriö** voivat käyttää jäätävien talvien todennäköisyyttä talviruokinnan ja katovahinkojen korvausten budjetoinnissa.
+
+# Miten tätä voi hyödyntää yrityksessä?
+
+- **Pakkasjohdannainen omaan kassavirtaan.** Kun tiedetään, kuinka paljon talvikorjuu kasvaa sataa pakkasmäärän astetta kohden, sääriskin voi hinnoitella. Korjuuyrittäjä, jonka kaluston käyttöaste riippuu roudasta, voi sopia asiakkaansa kanssa sääindeksiin sidotusta korvauksesta, jolloin lauha talvi ei kaada yritystä.
+- **Kumppanuus kilpailijan kanssa.** Lauhana talvena kaikkien turvemaiden leimikot jäävät korjaamatta samaan aikaan. Kaksi puunostajaa, joiden leimikkovarannot painottuvat eri maapohjiin, voivat vaihtaa korjuuvuoroja keskenään ja tasata molempien sääriskiä.
+- **Lentorahdin varaus etukäteen.** Pohjoisen logistiikkayritys voi ostaa lentorahtikapasiteettia optiona syksyllä, jos sen malli antaa talvitien lyhyelle kaudelle suuren todennäköisyyden. Optio on halvempi kuin kiireellinen rahti keväällä.
+- **Sama malli muihin jäätyneen maan varassa toimiviin aloihin.** Tuulivoimaloiden ja voimalinjojen rakentaminen, turvetuotannon ja maanrakennuksen talvityöt sekä ojitussuoalueiden kunnostus noudattavat samaa logiikkaa. Oma kalusto- ja projektidata yhdistettynä avoimeen säädataan kertoo, kuinka paljon talven epävarmuus maksaa.
+
+Jos haluat selvittää, miten sää vaikuttaa oman yrityksesi kapasiteettiin tai kassavirtaan, ota yhteyttä osoitteessa [kristianvepsalainen.com](https://www.kristianvepsalainen.com).
+
+# Lähteet
+
+**Aineistot**
+
+- Luonnonvarakeskus: Puun markkinahakkuut. Teollisuuspuun hakkuut kuukausittain (koko maa) ja omistajaryhmittäin ja maakunnittain.
+- Government of the Northwest Territories, Department of Infrastructure: 2024 Highway Traffic Report, kuva 2.6 (talviteiden ja jääsiltojen avaus- ja sulkemispäivät 2000/01–2024/25).
+- Ilmatieteen laitos ja NOAA GHCN: säähavainnot, kuten sarjan ensimmäisessä osassa.
+- Paliskuntain yhdistys: Porotalouden tilastokatsaus 2024–2025 ja Porotalouden kehitys: tilastokatsaus 2013–2024.
+
+**Tutkimukset**
+
+- Helle, T. & Kojola, I. (2008). Demographics in an alpine reindeer herd: effects of density and winter weather. *Ecography* 31, 221–230.
+- Kumpula, J. & Colpaert, A. (2003). Effects of weather and snow conditions on reproduction and survival of semi-domesticated reindeer (R. t. tarandus). *Polar Research* 22(2), 225–233. <https://doi.org/10.3402/polar.v22i2.6457>
+- Lehtonen, I. ym. (2019). Projected decrease in wintertime bearing capacity on different forest and soil types in Finland under a warming climate. *Hydrology and Earth System Sciences* 23, 1611–1631. <https://doi.org/10.5194/hess-23-1611-2019>
+- Song, J., Sparrow, S. & Wallom, D. (2026). *Cold Regions Science and Technology* 248, 104952. <https://doi.org/10.1016/j.coldregions.2026.104952>
+- Uboni, A. ym. (2016). Long-Term Trends and Role of Climate in the Population Dynamics of Eurasian Reindeer. *PLOS ONE* 11(6), e0158359. <https://doi.org/10.1371/journal.pone.0158359>

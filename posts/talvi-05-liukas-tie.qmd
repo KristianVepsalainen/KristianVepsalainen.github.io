@@ -1,0 +1,509 @@
+---
+title: "Talvi, osa 5: Liukas tie: talvi ja tieliikenneonnettomuudet"
+subtitle: "Talvella ajetaan vähemmän ja hitaammin, mutta keli on petollinen. Kuinka paljon lumi, nollakeli ja ensilumi lisäävät henkilövahinkoon johtaneita onnettomuuksia 19 maakunnassa?"
+date: "2026-12-22"
+author: "Kristian Vepsäläinen"
+categories: [talvi, avoin data, liikenneturvallisuus, bayesilaiset menetelmät, ennuste, vastaskenaariot]
+lang: fi
+draft: true
+freeze: auto
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Näytä koodi"
+    fig-width: 9
+    fig-height: 6
+---
+
+```{r}
+#| label: setup
+#| include: false
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+  library(knitr)
+  library(lubridate)
+  library(qs2)
+  library(here)
+})
+source(here("R", "talvi", "talvi-helpers.R"))
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+
+theme_set(theme_minimal(base_size = 12) +
+            theme(panel.grid.minor = element_blank(), plot.title.position = "plot"))
+fmt  <- function(x, d = 0) formatC(x, format = "f", digits = d, big.mark = " ", decimal.mark = ",")
+pros <- function(b) 100 * (exp(b) - 1)
+p_txt <- function(p) if (is.na(p)) "ei laskettavissa" else if (p < 0.001) "alle 0,001" else fmt(p, 3)
+vali <- function(x, d = 0) paste0(fmt(median(x), d), " (", fmt(quantile(x, 0.05), d), " … ", fmt(quantile(x, 0.95), d), ")")
+KK_NIMI <- c("tammi", "helmi", "maalis", "huhti", "touko", "kesä", "heinä", "elo", "syys", "loka", "marras", "joulu")
+TALVIKK <- c(10L, 11L, 12L, 1L, 2L, 3L, 4L)
+N_DRAWS <- 4000L
+# Henkilövahinko-onnettomuuden yksikkökustannus (Väylävirasto 2024, euroa)
+HVO_EUR <- 527389
+# Arvonnat monimuuttujaisesta normaalijakaumasta (tasainen priori -> posteriori
+# on suurten otosten approksimaationa kertoimien normaalijakauma)
+rmvn <- function(n, mu, S) {
+  L <- chol(S)
+  matrix(rnorm(n * length(mu)), n) %*% L + matrix(mu, n, length(mu), byrow = TRUE)
+}
+```
+
+```{r}
+#| label: data
+#| include: false
+ton   <- qd_read(here("data", "talvi", "ton_kk.qs2"))
+saa   <- qd_read(here("data", "talvi", "saa_kk.qs2"))
+sken  <- qd_read(here("data", "talvi", "talvi_skenaariot.qs2"))
+vaesto <- qd_read(here("data", "talvi", "maakunta_vaesto.qs2"))
+keli  <- if (file.exists(here("data", "talvi", "ton_keli.qs2"))) qd_read(here("data", "talvi", "ton_keli.qs2")) else NULL
+stopifnot(all(c("alue", "pvm", "mittari", "osallinen", "arvo") %in% names(ton)),
+          all(c("alue", "kk", "lumipv", "uusilumi_pv", "nollapv", "ensilumi_kk") %in% names(saa)))
+
+mk <- vaesto |> select(alue, alue_nimi) |>
+  mutate(nimi = case_when(alue == "FI1B1" ~ "Uusimaa", alue == "FI200" ~ "Ahvenanmaa", TRUE ~ alue_nimi))
+
+hvo <- ton |> filter(mittari == "hvo", osallinen == "Yhteensä", !is.na(arvo))
+# Pidempi tarkistussarja: henkilövahingot (kuolleet + loukkaantuneet) 2003–2020
+hv <- ton |> filter(mittari %in% c("kuolleet", "loukkaantuneet"), osallinen == "Yhteensä") |>
+  group_by(alue, pvm) |> summarise(arvo = if (anyNA(arvo)) NA_real_ else sum(arvo), .groups = "drop") |>
+  filter(!is.na(arvo))
+TON_ALKU <- min(hvo$pvm); TON_LOPPU <- max(hvo$pvm)
+
+# Malliaineisto: maakunta x kuukausi, loka–huhtikuu
+paneeli <- hvo |>
+  filter(alue != "FI", month(pvm) %in% TALVIKK) |>
+  select(alue, kk = pvm, y = arvo) |>
+  inner_join(saa |> select(alue, kk, lumipv, uusilumi_pv, nollapv, ensilumi_kk), by = c("alue", "kk")) |>
+  filter(!is.na(y), !is.na(lumipv), !is.na(uusilumi_pv), !is.na(nollapv)) |>
+  mutate(kalenterikk = month(kk), vuosi = year(kk),
+         lumi10 = lumipv / 10, uusilumi5 = uusilumi_pv / 5, nolla5 = nollapv / 5,
+         ensilumi = as.numeric(ensilumi_kk))
+puuttuvat_mk <- setdiff(mk$alue, unique(paneeli$alue))
+stopifnot(nrow(paneeli) > 500, n_distinct(paneeli$alue) >= 15)
+```
+
+Talvi tuntuu liikenteessä vaaralliselta, ja moni ajaa ensimmäisen liukkaan aamun jälkeen varovaisemmin koko viikon. Tilastot kertovat kuitenkin yllättävän tarinan: henkilövahinkoon johtaneita onnettomuuksia sattuu Suomessa eniten kesällä. Talvella ajetaan vähemmän ja hitaammin. Kysymys ei siis ole, onko talvi vaarallisempi kuin kesä, vaan **paljonko yksittäinen talvi on vaarallisempi kuin toinen**, ja mikä talvessa tekee tiestä vaarallisen.
+
+Tässä kirjoituksessa selvitetään:
+
+1. millä kelillä onnettomuudet sattuvat,
+2. kuinka paljon lumi, nollakeli ja ensilumi lisäävät onnettomuuksia samassa maakunnassa samaan vuodenaikaan,
+3. ketä talvi uhkaa: autoilijaa, jalankulkijaa vai pyöräilijää,
+4. mitä lauha, kova ja 2050-luvun talvi tarkoittaisivat onnettomuuksina ja euroina,
+5. montako onnettomuutta alkuvuonna 2027 sattuu. Ennuste lukitaan nyt ja tarkistetaan keväällä.
+
+# Aineisto
+
+**Onnettomuudet.** Tilastokeskuksen tieliikenneonnettomuustilasto perustuu poliisin tietoon tulleisiin onnettomuuksiin. Pääaineistona ovat **henkilövahinkoon johtaneet onnettomuudet**, eli onnettomuudet, joissa joku kuoli tai loukkaantui. Pelkät peltikolarit eivät ole tilastossa. Aineisto on kuukausittain ja maakunnittain (`r format(TON_ALKU, "%m/%Y")`–`r format(TON_LOPPU, "%m/%Y")`). Tuloksen tarkistamiseen käytän toista, pidempää Tilastokeskuksen taulua, jossa ovat onnettomuuksissa kuolleet ja loukkaantuneet henkilöt kuukausittain ja maakunnittain vuosina `r format(min(hv$pvm), "%Y")`–`r format(max(hv$pvm), "%Y")`.
+
+**Sää.** Jokaiselle maakunnalle ja kuukaudelle lasketaan sarjan ensimmäisen osan Ilmatieteen laitoksen asemilta:
+
+- **lumipäivät**: päivät, joina maassa on vähintään senttimetri lunta,
+- **uuden lumen päivät**: päivät, joina lumensyvyys kasvaa vuorokaudessa vähintään 3 senttimetriä, eli lumisadepäivät,
+- **nollakelipäivät**: päivät, joina lämpötila käy sekä pakkasen että plussan puolella. Silloin sula vesi jäätyy tielle ja liukkaus on pahimmillaan,
+- **ensilumen kuukausi**: kuukausi, jona maakuntaan satoi syksyn ensimmäinen lumi.
+
+`r if (length(puuttuvat_mk)) paste0("Maakunnista ", paste(mk$nimi[match(puuttuvat_mk, mk$alue)], collapse = ", "), " puuttuu mallista, koska sen säähavainnot eivät riittäneet.") else ""`
+
+```{r}
+#| label: fig-kausi
+#| fig-height: 4.5
+#| fig-cap: "Henkilövahinkoon johtaneet tieliikenneonnettomuudet koko maassa kuukausittain, keskiarvo vuosilta 2015–2024 (koronavuosi 2020 pois)."
+kausi_fi <- hvo |> filter(alue == "FI", year(pvm) %in% setdiff(2015:2024, 2020)) |>
+  group_by(kalenterikk = month(pvm)) |> summarise(hvo = mean(arvo), .groups = "drop")
+ggplot(kausi_fi, aes(kalenterikk, hvo, fill = kalenterikk %in% c(11, 12, 1, 2, 3))) +
+  geom_col() +
+  scale_x_continuous(breaks = 1:12, labels = KK_NIMI) +
+  scale_fill_manual(values = c(`FALSE` = "grey70", `TRUE` = "#2171b5"), guide = "none") +
+  labs(x = NULL, y = "Onnettomuuksia kuukaudessa", title = "Onnettomuuksia sattuu eniten kesällä",
+       subtitle = "Sininen: marras–maaliskuu") +
+  theme(axis.text.x = element_text(size = 8))
+kesa_talvi <- with(kausi_fi, mean(hvo[kalenterikk %in% 6:8]) / mean(hvo[kalenterikk %in% c(12, 1, 2)]))
+```
+
+**Miten kuvaa luetaan?** Pylväs kertoo, montako henkilövahinkoon johtanutta onnettomuutta kunakin kuukautena sattuu keskimäärin. Kesäkuukausina onnettomuuksia on noin `r fmt(kesa_talvi, 1)`-kertaisesti talvikuukausiin verrattuna. Syy on liikenne: kesällä ajetaan enemmän ja kovempaa, ja tiellä on enemmän moottoripyöriä, pyöräilijöitä ja lomaliikennettä. Siksi talven vaikutusta ei voi mitata vertaamalla talvea kesään. Sen sijaan verrataan **talvea toiseen talveen**.
+
+```{r}
+#| label: keli
+keli_ok <- !is.null(keli) && any(keli$mittari == "hvo")
+if (keli_ok) {
+  keli_osuus <- keli |>
+    filter(mittari == "hvo", !grepl("yhteensä|kaikki", keli, ignore.case = TRUE)) |>
+    group_by(keli) |> summarise(hvo = sum(arvo, na.rm = TRUE), .groups = "drop") |>
+    mutate(osuus = 100 * hvo / sum(hvo)) |> arrange(desc(osuus))
+  talvikeli_osuus <- sum(keli_osuus$osuus[grepl("jäi|lumi|sohj|urat paljaat", keli_osuus$keli, ignore.case = TRUE)])
+}
+```
+
+`r if (keli_ok) paste0("Poliisi kirjaa onnettomuudesta myös kelin. Tilastokeskuksen keliluokituksen mukaan noin ", fmt(talvikeli_osuus), " % henkilövahinkoon johtaneista onnettomuuksista sattui vuosina ", paste(range(keli$vuosi), collapse = "–"), " jäisellä, lumisella tai sohjoisella kelillä tai kelillä, jossa vain ajourat olivat paljaina. Talvikeli ei siis ole poikkeus vaan tavallinen osa onnettomuuksien kokonaiskuvaa.") else ""`
+
+```{r}
+#| label: fig-keli
+#| eval: !expr keli_ok
+#| fig-height: 4
+#| fig-cap: "Henkilövahinkoon johtaneet onnettomuudet kelin mukaan, koko maa."
+ggplot(keli_osuus, aes(osuus, reorder(keli, osuus))) +
+  geom_col(fill = "#2171b5") +
+  geom_text(aes(label = paste0(fmt(osuus), " %")), hjust = -0.1, size = 3.5) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(x = "% onnettomuuksista", y = NULL, title = "Millä kelillä onnettomuudet sattuvat?")
+```
+
+::: {.callout-note}
+## Faktalaatikko: mitä tutkimus tietää säästä ja onnettomuuksista?
+
+- **Meta-analyysi: lumi lisää onnettomuuksia enemmän kuin sade.** Iowan yliopiston tutkijat yhdistivät meta-analyysissä vuosina 1967–2005 julkaistut tutkimukset. Sateella onnettomuusriski kasvaa yleensä, ja lumella enemmän kuin vesisateella: lumi voi kasvattaa onnettomuusriskiä 84 % ja loukkaantumisriskiä 75 %. *Qiu, L. & Nixon, W. A. (2008). Effects of Adverse Weather on Traffic Crashes: Systematic Review and Meta-Analysis. Transportation Research Record 2055, 139–146.*
+- **Suomessa vaarallisinta on jäätävä sade.** VTT:n tutkijat vertasivat Suomen pääteillä, kuinka suuren osan ajasta tiet olivat eri keleissä ja kuinka suuri osa onnettomuuksista sattui niissä. Riski kasvoi kaikissa huonoissa keleissä, mutta eniten jäätävällä sateella ja liukkaalla tai erittäin liukkaalla kelillä. Huonolla kelillä riski kasvoi moottoriteillä enemmän kuin kaksikaistaisilla teillä, ja yksittäisonnettomuuksissa enemmän kuin usean ajoneuvon onnettomuuksissa. *Malin, F., Norros, I. & Innamaa, S. (2019). Accident risk of road and weather conditions on different road types. Accident Analysis & Prevention 122, 181–188.*
+- **Ensilumi on päivistä vaarallisin.** Yhdysvaltain aineistossa vuosilta 1975–2000 lumipäivinä sattui vähemmän kuolemaan johtaneita mutta enemmän loukkaantumiseen johtaneita onnettomuuksia kuin kuivina päivinä. Syy on se, että lumella ajetaan hitaammin: törmäyksiä on enemmän, mutta ne ovat lievempiä. Kauden ensimmäinen lumipäivä oli kuolemaan johtaneiden onnettomuuksien osalta muita lumipäiviä vaarallisempi: kuolonkolareita oli 14 % enemmän, ja iäkkäillä kuljettajilla ero oli vielä suurempi. *Eisenberg, D. & Warner, K. E. (2005). Effects of Snowfalls on Motor Vehicle Collisions, Injuries, and Fatalities. American Journal of Public Health 95(1), 120–124. https://doi.org/10.2105/AJPH.2004.048926*
+:::
+
+# Malli: talvi talvea vastaan
+
+```{r}
+#| label: malli
+sovita <- function(d, kaava = y ~ 0 + factor(alue):factor(kalenterikk) + factor(vuosi) + lumi10 + uusilumi5 + nolla5 + ensilumi) {
+  f <- glm(kaava, family = quasipoisson(), data = d)
+  saa_kert <- intersect(c("lumi10", "uusilumi5", "nolla5", "ensilumi", "nolla5_seur", "uusilumi5_seur"), names(coef(f)))
+  V <- vcov(f)[saa_kert, saa_kert, drop = FALSE]
+  b <- rmvn(N_DRAWS, coef(f)[saa_kert], V); colnames(b) <- saa_kert
+  list(fit = f, b = b, p = summary(f)$coefficients[saa_kert, 4], dispersio = summary(f)$dispersion)
+}
+m_kaikki <- sovita(paneeli)
+NIMET <- c(lumi10 = "+10 lumipäivää", uusilumi5 = "+5 lumisadepäivää", nolla5 = "+5 nollakelipäivää",
+           ensilumi = "ensilumen kuukausi")
+tulos <- tibble(kerroin = colnames(m_kaikki$b)) |>
+  mutate(nimi = NIMET[kerroin],
+         draws = map(kerroin, \(k) pros(m_kaikki$b[, k])),
+         med = map_dbl(draws, median), q05 = map_dbl(draws, \(x) quantile(x, 0.05)),
+         q95 = map_dbl(draws, \(x) quantile(x, 0.95)), p_pos = map_dbl(draws, \(x) mean(x > 0)),
+         p = m_kaikki$p[kerroin], p_holm = p.adjust(p, "holm"))
+# Väärennystesti: seuraavan kuukauden sää ei voi aiheuttaa tämän kuukauden onnettomuuksia
+seur <- saa |> transmute(alue, kk = kk %m-% months(1), nolla5_seur = nollapv / 5, uusilumi5_seur = uusilumi_pv / 5)
+plac <- paneeli |> inner_join(seur, by = c("alue", "kk")) |> filter(!is.na(nolla5_seur), !is.na(uusilumi5_seur))
+m_plac <- sovita(plac, y ~ 0 + factor(alue):factor(kalenterikk) + factor(vuosi) + lumi10 + uusilumi5 + nolla5 + ensilumi + nolla5_seur + uusilumi5_seur)
+plac_tulos <- tibble(kerroin = c("nolla5_seur", "uusilumi5_seur")) |>
+  mutate(med = map_dbl(kerroin, \(k) median(pros(m_plac$b[, k]))),
+         q05 = map_dbl(kerroin, \(k) quantile(pros(m_plac$b[, k]), 0.05)),
+         q95 = map_dbl(kerroin, \(k) quantile(pros(m_plac$b[, k]), 0.95)),
+         p = m_plac$p[kerroin])
+r <- function(k) tulos |> filter(kerroin == k)
+```
+
+Asetelma on sama kuin sarjan aiemmissa osissa: samaa maakuntaa verrataan itseensä samaan vuodenaikaan. Malli kysyy, sattuuko esimerkiksi Pirkanmaalla tammikuussa enemmän onnettomuuksia silloin, kun tammikuussa on ollut tavallista enemmän nollakelejä, kuin silloin, kun niitä on ollut vähän. Mallissa on kolmenlaisia vakioita:
+
+- **maakunnan ja kalenterikuukauden yhdistelmä**: esimerkiksi "Uusimaa, tammikuu" saa oman tasonsa. Se poistaa maakuntien erot liikennemäärissä ja kunkin kuukauden tavanomaisen liikenteen,
+- **vuosi**: poistaa koko maata koskevat muutokset, kuten liikenneturvallisuuden pitkän parantumisen, autokannan uudistumisen ja koronavuoden,
+- **sää**: lumipäivät, lumisadepäivät, nollakelipäivät ja ensilumen kuukausi.
+
+Onnettomuuksien määrä on lukumäärä, joten käytän **Poisson-regressiota**, joka on lukumäärien tavallinen malli. Koska onnettomuudet kasautuvat (yksi liukas aamu voi tuottaa kymmeniä onnettomuuksia), vaihtelu on suurempaa kuin puhdas Poisson-malli olettaa, ja malli ottaa tämän huomioon (niin sanottu kvasi-Poisson). Epävarmuus esitetään arvontoina kertoimien todennäköisyysjakaumasta. Aineistossa on `r fmt(nrow(paneeli))` maakunta–kuukausi-havaintoa.
+
+```{r}
+#| label: fig-malli
+#| fig-height: 4
+#| fig-cap: "Sään vaikutus henkilövahinkoon johtaneiden onnettomuuksien määrään samassa maakunnassa samana kalenterikuukautena. Piste on mediaani ja viiva 90 %:n uskottavuusväli."
+ggplot(tulos, aes(y = reorder(nimi, med))) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_linerange(aes(xmin = q05, xmax = q95), linewidth = 1.2, colour = "#2171b5") +
+  geom_point(aes(x = med), size = 2.5, colour = "#2171b5") +
+  labs(x = "Muutos onnettomuuksissa (%)", y = NULL, title = "Mikä talvessa lisää onnettomuuksia?")
+```
+
+```{r}
+#| label: mallitaulu
+kable(tulos |> transmute(`sää` = nimi,
+                         `muutos % (90 % väli)` = paste0(fmt(med, 1), " (", fmt(q05, 1), " … ", fmt(q95, 1), ")"),
+                         `P(> 0)` = paste0(fmt(100 * p_pos), " %"), `p (Holm)` = map_chr(p_holm, p_txt)),
+      align = "lrrr",
+      caption = "Sään vaikutus onnettomuuksiin. P(> 0) on todennäköisyys sille, että vaikutus on lisäävä. p (Holm) on klassisen testin p-arvo, korjattuna sillä, että sääkertoimia on neljä.")
+```
+
+**Miten kuvaa ja taulukkoa luetaan?** Jokainen rivi kertoo, kuinka monta prosenttia onnettomuuksia on enemmän kuukautena, jona kyseistä säätä on tavallista enemmän, kun muut säät pysyvät ennallaan. Jos viiva on kokonaan nollan oikealla puolella, vaikutus on lähes varmasti lisäävä.
+
+**Tulos.** Viisi nollakelipäivää lisää kasvattaa onnettomuuksia `r fmt(r("nolla5")$med, 1)` % (90 %:n väli `r fmt(r("nolla5")$q05, 1)` … `r fmt(r("nolla5")$q95, 1)` %). Viisi lumisadepäivää lisää muuttaa niitä `r fmt(r("uusilumi5")$med, 1)` % ja kymmenen lumipäivää `r fmt(r("lumi10")$med, 1)` %. Ensilumen kuukautena onnettomuuksia on `r fmt(r("ensilumi")$med, 1)` % enemmän kuin samana kuukautena muina vuosina, kun muu sää on otettu huomioon.
+
+Tulos on kaksijakoinen, ja juuri siinä on sen kiinnostavuus:
+
+- **Lumisade on vaarallinen.** Lumisadepäivinä tie on liukas, näkyvyys huono ja tiemerkinnät peittyvät. Talvihoito ei ehdi kaikkialle samaan aikaan.
+- **Lumipeite on turvallinen.** Kun maassa on lunta pitkään, onnettomuuksia on *vähemmän*. Tämä ei tarkoita, että lumi tekisi ajamisesta turvallista. Vakiintuneen talven aikana ajetaan hitaammin ja varovaisemmin, pyöräillään ja moottoripyöräillään vähemmän, ja talvirenkaat ovat alla. Riski kilometriä kohden voi olla suurempi, mutta riskialttiita kilometrejä on vähemmän.
+- **Nollakelien vaikutus jää pieneksi.** Tämä on ristiriidassa sen kanssa, että liukkaus on tutkimusten mukaan vaarallisinta. Selitys on todennäköisesti mittarissa: sääasema kertoo, että lämpötila kävi nollan molemmin puolin, mutta ei sitä, oliko tie liukas. Talvihoito keskittää suolauksen ja hiekoituksen juuri näihin päiviin. Kuukausitasolla sekä nollakelin että ensilumen vaikutus laimenee, koska yksi liukas aamu hukkuu kuukauden lukuihin.
+
+
+**Väärennystesti.** Jos malli löytää todellisen syy-yhteyden, *seuraavan* kuukauden sää ei saa ennustaa tämän kuukauden onnettomuuksia. Jos se ennustaisi, mallin tulokset johtuisivat jostain muusta kuin säästä, esimerkiksi talven yleisestä luonteesta. Kun seuraavan kuukauden nollakelit ja lumisateet lisätään malliin, niiden kertoimet ovat `r fmt(plac_tulos$med[1], 1)` % (p = `r p_txt(plac_tulos$p[1])`) ja `r fmt(plac_tulos$med[2], 1)` % (p = `r p_txt(plac_tulos$p[2])`). `r if (all(plac_tulos$p > 0.05)) "Kumpikaan ei eroa tilastollisesti merkitsevästi nollasta, joten testi tukee mallia." else "Ainakin toinen eroaa nollasta, mikä viittaa siihen, että osa sään vaikutuksesta voi johtua talven yleisestä luonteesta. Tulokset kannattaa lukea varoen."`
+
+```{r}
+#| label: tarkistus
+paneeli_hv <- hv |>
+  filter(alue != "FI", month(pvm) %in% TALVIKK) |>
+  select(alue, kk = pvm, y = arvo) |>
+  inner_join(saa |> select(alue, kk, lumipv, uusilumi_pv, nollapv, ensilumi_kk), by = c("alue", "kk")) |>
+  filter(!is.na(lumipv), !is.na(uusilumi_pv), !is.na(nollapv)) |>
+  mutate(kalenterikk = month(kk), vuosi = year(kk), lumi10 = lumipv / 10, uusilumi5 = uusilumi_pv / 5,
+         nolla5 = nollapv / 5, ensilumi = as.numeric(ensilumi_kk))
+m_hv <- sovita(paneeli_hv)
+vert <- tibble(kerroin = colnames(m_kaikki$b), nimi = NIMET[kerroin]) |>
+  mutate(paa = map_chr(kerroin, \(k) paste0(fmt(median(pros(m_kaikki$b[, k])), 1), " (", fmt(quantile(pros(m_kaikki$b[, k]), 0.05), 1), " … ", fmt(quantile(pros(m_kaikki$b[, k]), 0.95), 1), ")")),
+         hv = map_chr(kerroin, \(k) paste0(fmt(median(pros(m_hv$b[, k])), 1), " (", fmt(quantile(pros(m_hv$b[, k]), 0.05), 1), " … ", fmt(quantile(pros(m_hv$b[, k]), 0.95), 1), ")")))
+```
+
+**Toinen aineisto, sama kysymys.** Sama malli sovitetaan vielä toiseen tauluun: onnettomuuksissa kuolleisiin ja loukkaantuneisiin henkilöihin vuosina `r format(min(paneeli_hv$kk), "%Y")`–`r format(max(paneeli_hv$kk), "%Y")`. Aineistot menevät osin päällekkäin, mutta pidempi taulu tuo mukaan kaksitoista talvea lisää. Jos tulokset ovat samansuuntaiset, ne eivät johdu yhden taulun tai yhden ajanjakson sattumasta.
+
+```{r}
+#| label: tarkistustaulu
+kable(vert |> transmute(`sää` = nimi, `onnettomuudet (pääaineisto)` = paa, `kuolleet ja loukkaantuneet` = hv),
+      align = "lrr", caption = "Sään vaikutus (%) kahdessa aineistossa. Suluissa 90 %:n uskottavuusväli.")
+```
+
+# Ketä talvi uhkaa?
+
+```{r}
+#| label: osalliset
+OSALLISET <- c("henkilöauto", "kuorma-auto", "jalankulkija", "tavallinen polkupyörä", "moottoripyörä", "hirvi")
+osal <- ton |> filter(mittari == "hvo", alue != "FI", osallinen != "Yhteensä", month(pvm) %in% TALVIKK, !is.na(arvo)) |>
+  mutate(osallinen = sub("^Onnettomuudessa mukana ", "", osallinen)) |>
+  filter(osallinen %in% OSALLISET)
+osal_ok <- nrow(osal) > 0
+if (osal_ok) {
+  osal_mallit <- osal |>
+    group_by(osallinen) |>
+    filter(sum(arvo, na.rm = TRUE) >= 300) |>
+    group_modify(\(d, k) {
+      dd <- d |> select(alue, kk = pvm, y = arvo) |>
+        inner_join(paneeli |> select(-y), by = c("alue", "kk")) |> filter(!is.na(y))
+      m <- tryCatch(sovita(dd), error = \(e) NULL)
+      if (is.null(m)) return(tibble())
+      tibble(kerroin = colnames(m$b), med = apply(pros(m$b), 2, median),
+             q05 = apply(pros(m$b), 2, quantile, 0.05), q95 = apply(pros(m$b), 2, quantile, 0.95),
+             p = m$p[colnames(m$b)], onnettomuuksia = sum(dd$y))
+    }) |> ungroup() |>
+    group_by(kerroin) |> mutate(p_holm = p.adjust(p, "holm")) |> ungroup()
+  osal_ok <- nrow(osal_mallit) > 0
+}
+```
+
+`r if (osal_ok) paste0("Vuodesta ", year(min(osal$pvm)), " lähtien tilastossa on myös tieto siitä, keitä onnettomuuksissa oli osallisena. Sama malli sovitetaan erikseen onnettomuuksiin, joissa oli osallisena henkilöauto, kuorma-auto, jalankulkija, polkupyörä, moottoripyörä tai hirvi. Yksi onnettomuus voi kuulua useaan ryhmään, esimerkiksi henkilöauton ja jalankulkijan törmäys kumpaankin. Moottoripyörät ja hirvet ovat mukana vertailuna: moottoripyöräilyä lumi vähentää, ja hirvikolareita ohjaa ennen kaikkea hirvien liikkuminen ja pimeys.") else "Osallisryhmittäistä aineistoa ei ollut ladattu, joten tämä osio jää pois."`
+
+```{r}
+#| label: fig-osalliset
+#| eval: !expr osal_ok
+#| fig-height: 5.5
+#| fig-cap: "Sään vaikutus onnettomuuksiin osallisryhmittäin. Piste on mediaani ja viiva 90 %:n uskottavuusväli."
+osal_mallit |>
+  mutate(nimi = NIMET[kerroin]) |>
+  ggplot(aes(y = osallinen)) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_linerange(aes(xmin = q05, xmax = q95), linewidth = 1, colour = "#2171b5") +
+  geom_point(aes(x = med), size = 2, colour = "#2171b5") +
+  facet_wrap(~ nimi, scales = "free_x") +
+  labs(x = "Muutos onnettomuuksissa (%)", y = NULL, title = "Talvi ei kohtele kaikkia samoin")
+```
+
+`r if (osal_ok) "**Miten kuvaa luetaan?** Jokainen pieni kuva on yksi sääilmiö ja jokainen rivi yksi osallisryhmä. Jos pyöräilijöiden piste on nollan vasemmalla puolella, se ei tarkoita, että lumi tekisi pyöräilystä turvallisempaa. Se tarkoittaa, että lumisella kelillä pyöräillään vähemmän. Tilasto mittaa onnettomuuksien määrää, ei riskiä kilometriä kohden, ja tämä ero on tärkeä aina, kun onnettomuustilastoja luetaan." else ""`
+
+```{r}
+#| label: osal-poiminnat
+op <- function(o, k) if (osal_ok) osal_mallit |> filter(osallinen == o, kerroin == k) else tibble()
+o_pyora <- op("tavallinen polkupyörä", "lumi10"); o_mp <- op("moottoripyörä", "lumi10")
+o_jk <- op("jalankulkija", "lumi10"); o_ha <- op("henkilöauto", "lumi10")
+o_ha_s <- op("henkilöauto", "uusilumi5"); o_ka_s <- op("kuorma-auto", "uusilumi5")
+```
+
+`r if (osal_ok && nrow(o_pyora) && nrow(o_ha)) paste0("Osallisryhmät selittävät, miksi lumipeite vähentää onnettomuuksia. Kymmenen lumipäivää lisää vähentää pyöräilijöiden onnettomuuksia ", fmt(-o_pyora$med), " %, moottoripyöräilijöiden ", fmt(-o_mp$med), " % ja jalankulkijoiden ", fmt(-o_jk$med), " %, mutta henkilöautojen vain ", fmt(-o_ha$med), " %. Lumi siis karsii liikenteestä juuri ne, jotka ovat onnettomuudessa haavoittuvimpia. Lumisade toimii toisin: se lisää henkilöautojen onnettomuuksia ", fmt(o_ha_s$med), " % ja kuorma-autojen ", fmt(o_ka_s$med), " %, eli moottoriajoneuvot ajavat lumisateessakin, mutta liukkaalla ja huonolla näkyvyydellä.") else ""`
+
+
+# Vastaskenaariot: lauha, kova ja 2050-luvun talvi
+
+```{r}
+#| label: skenaariot
+# Pohjataso: maakunnan keskimääräiset onnettomuudet kalenterikuukausittain 2015–2024 (ei 2020)
+pohja <- hvo |> filter(alue != "FI", month(pvm) %in% TALVIKK, year(pvm) %in% setdiff(2015:2024, 2020)) |>
+  group_by(alue, kalenterikk = month(pvm)) |> summarise(pohja = mean(arvo), .groups = "drop")
+saa_m <- saa |> filter(month(kk) %in% TALVIKK) |>
+  mutate(kalenterikk = month(kk), kausi_alku = talvikausi_alku(kk), vuosi = year(kk))
+s0 <- saa_m |> filter(kausi_alku %in% 1991:2020) |>
+  group_by(alue, kalenterikk) |>
+  summarise(across(c(lumipv, uusilumi_pv, nollapv), \(x) mean(x, na.rm = TRUE)),
+            ensilumi = mean(ensilumi_kk, na.rm = TRUE), .groups = "drop")
+# S1 ja S2: alueen havaittu talvi (sarjan ensimmäisen osan valinta), S3: trendi vuoteen 2050
+sken_al <- sken |> mutate(alue = if ("alue_id" %in% names(sken)) alue_id else alue) |>
+  filter(skenaario %in% c("S1 lauha talvi", "S2 kova talvi")) |>
+  transmute(alue, skenaario, kausi_alku = as.integer(substr(kausi, 1, 4)))
+s12 <- sken_al |> inner_join(saa_m, by = c("alue", "kausi_alku"), relationship = "one-to-many") |>
+  transmute(alue, skenaario, kalenterikk, lumipv, uusilumi_pv, nollapv, ensilumi = as.numeric(ensilumi_kk))
+s3 <- saa_m |> filter(kausi_alku %in% 1991:2025) |>
+  group_by(alue, kalenterikk) |>
+  group_modify(\(d, k) {
+    tr <- function(v) { x <- d[[v]]; ok <- !is.na(x); if (sum(ok) < 15) return(NA_real_)
+                        unname(coef(lm(x[ok] ~ I(d$kausi_alku[ok] - 2005)))[2]) * 45 }
+    tibble(d_lumipv = tr("lumipv"), d_uusilumi = tr("uusilumi_pv"), d_nollapv = tr("nollapv"))
+  }) |> ungroup() |>
+  inner_join(s0, by = c("alue", "kalenterikk")) |>
+  mutate(paivia = days_in_month(as.Date(sprintf("2050-%02d-01", kalenterikk))),
+         lumipv = pmin(pmax(lumipv + d_lumipv, 0), paivia), uusilumi_pv = pmin(pmax(uusilumi_pv + d_uusilumi, 0), paivia),
+         nollapv = pmin(pmax(nollapv + d_nollapv, 0), paivia), skenaario = "S3 2050-talvi") |>
+  select(alue, skenaario, kalenterikk, lumipv, uusilumi_pv, nollapv, ensilumi)
+skenaariot <- bind_rows(s12, s3) |>
+  inner_join(s0 |> rename_with(\(x) paste0(x, "_0"), c(lumipv, uusilumi_pv, nollapv, ensilumi)), by = c("alue", "kalenterikk")) |>
+  inner_join(pohja, by = c("alue", "kalenterikk")) |>
+  filter(if_all(c(lumipv, uusilumi_pv, nollapv, lumipv_0, nollapv_0), \(x) !is.na(x)))
+B <- m_kaikki$b
+dX <- with(skenaariot, cbind(lumi10 = (lumipv - lumipv_0) / 10, uusilumi5 = (uusilumi_pv - uusilumi_pv_0) / 5,
+                             nolla5 = (nollapv - nollapv_0) / 5, ensilumi = coalesce(ensilumi - ensilumi_0, 0)))
+muutos <- (exp(dX[, colnames(B)] %*% t(B)) - 1) * skenaariot$pohja      # rivit x arvonnat
+sk_alue <- skenaariot |> select(alue, skenaario) |> mutate(rivi = row_number())
+tase_alue <- map(split(sk_alue$rivi, paste(sk_alue$alue, sk_alue$skenaario, sep = "|")), \(ii)
+  tibble(draw = seq_len(N_DRAWS), muutos = colSums(muutos[ii, , drop = FALSE]))) |>
+  list_rbind(names_to = "avain") |>
+  separate(avain, c("alue", "skenaario"), sep = "\\|")
+tase_fi <- tase_alue |> group_by(skenaario, draw) |> summarise(muutos = sum(muutos), .groups = "drop")
+sk_txt <- tase_fi |> group_by(skenaario) |>
+  summarise(hvo = vali(muutos), eur = vali(muutos * HVO_EUR / 1e6, 1), .groups = "drop")
+pohja_talvi <- sum(pohja$pohja)
+```
+
+```{r}
+#| label: skenaariotaulu
+kable(sk_txt |> transmute(skenaario, `onnettomuuksia talvessa (90 % väli)` = hvo, `milj. euroa (90 % väli)` = eur),
+      align = "lrr",
+      caption = paste0("Henkilövahinkoon johtaneiden onnettomuuksien muutos loka–huhtikuussa verrattuna normaalitalveen (1991–2020 sää). Normaalitalvena onnettomuuksia sattuu tämän päivän liikenteellä noin ",
+                       fmt(pohja_talvi), ". Euroiksi muunnettu Väyläviraston yksikkökustannuksella ", fmt(HVO_EUR), " euroa onnettomuutta kohden."))
+```
+
+Vertailutalvet ovat samat kuin sarjan ensimmäisessä osassa, mutta nyt jokaiselle maakunnalle käytetään sen oman lauhan ja kovan talven todellista kuukausisäätä. 2050-talvi jatkaa kunkin maakunnan ja kalenterikuukauden havaittua kehitystä vuodesta 1991. Laskelmassa liikenne pysyy nykyisellään: se kertoo, mitä sää yksinään tekee.
+
+```{r}
+#| label: sk-poiminnat
+sk_m <- function(n) tase_fi |> filter(skenaario == n) |> pull(muutos)
+```
+
+**Tulos kääntää arkiajattelun ympäri.** Lauha talvi ei ole liikenteessä turvallisempi vaan vaarallisempi: maakuntien omien lauhojen talvien säällä henkilövahinko-onnettomuuksia sattuisi noin `r fmt(median(sk_m("S1 lauha talvi")))` enemmän kuin normaalitalvena, kun taas kova talvi vähentäisi niitä noin `r fmt(-median(sk_m("S2 kova talvi")))`. Jos kehitys jatkuu, 2050-luvun talvi toisi noin `r fmt(median(sk_m("S3 2050-talvi")))` onnettomuutta lisää joka talvi, eli noin `r fmt(median(sk_m("S3 2050-talvi")) * HVO_EUR / 1e6)` miljoonaa euroa vuodessa. Syy on se, että lyhenevä lumipeite tuo pyöräilijät, moottoripyöräilijät ja kovemmat nopeudet takaisin teille, mutta lumisateet ja liukkaus eivät katoa.
+
+Laskelma ei kerro, että ihmisten pitäisi pysyä pois teiltä. Se kertoo, että talven muuttuessa liikenneturvallisuuden painopiste siirtyy: lumeton talvi vaatii pyöräilyn ja kävelyn turvallisuuteen samaa huomiota kuin kesä.
+
+
+Euroissa luku kattaa kaikki onnettomuuden kustannukset: hoidon, menetetyn työn, aineelliset vahingot ja inhimillisen menetyksen arvon. Yksikkökustannus on Väyläviraston liikennehankkeiden arvioinnissa käyttämä luku, ja sillä punnitaan esimerkiksi tieinvestointeja ja talvihoidon tasoa.
+
+```{r}
+#| label: tase
+tase <- tase_alue |>
+  transmute(alue, mittari = "tieliikenteen henkilövahinko-onnettomuudet (loka–huhti)", skenaario, draw,
+            arvo_luonnollinen = muutos, yksikko = "onnettomuuksia", euroa = muutos * HVO_EUR)
+stopifnot(!anyDuplicated(tase[c("alue", "skenaario", "draw")]), all(is.finite(tase$arvo_luonnollinen)))
+tallenna_atom(tase, here("data", "talvi", "p05_tase_draws.qs2"))
+```
+
+# Ennuste: tammi–maaliskuu 2027
+
+```{r}
+#| label: ennuste
+ENN_KK <- seq(as.Date("2027-01-01"), as.Date("2027-03-01"), by = "month")
+ennuste_polku <- here("data", "talvi", "p05_ennuste_2027q1.qs2")
+f <- m_kaikki$fit
+cf <- coef(f)
+vuosi_kert <- cf[grepl("^factor\\(vuosi\\)", names(cf))]
+vuosi_taso <- if (length(vuosi_kert)) tail(vuosi_kert, 1) else 0
+vuosi_sd <- if (length(vuosi_kert) > 3) sd(diff(tail(vuosi_kert, 10))) else 0.05
+taso <- expand_grid(alue = sort(unique(paneeli$alue)), kalenterikk = 1:3) |>
+  mutate(nimi = paste0("factor(alue)", alue, ":factor(kalenterikk)", kalenterikk),
+         a = cf[nimi]) |>
+  filter(!is.na(a))
+# Säähistoria: talvet 2006–2025 arvotaan kokonaisina, jolloin maakuntien
+# sää pysyy keskenään johdonmukaisena (kylmä talvi on kylmä koko maassa).
+hist_talvet <- 2006:2025
+# Puuttuva kuukausisää korvataan maakunnan saman kalenterikuukauden
+# keskiarvolla, jotta jokainen arvottu talvi kattaa kaikki maakunnat.
+hist_saa <- expand_grid(alue = taso$alue |> unique(), kalenterikk = 1:3, kausi_alku = hist_talvet) |>
+  left_join(saa_m |> select(alue, kalenterikk, kausi_alku, lumipv, uusilumi_pv, nollapv, ensilumi_kk),
+            by = c("alue", "kalenterikk", "kausi_alku")) |>
+  group_by(alue, kalenterikk) |>
+  mutate(across(c(lumipv, uusilumi_pv, nollapv), \(x) coalesce(x, mean(x, na.rm = TRUE))),
+         ensilumi_kk = coalesce(ensilumi_kk, FALSE)) |>
+  ungroup()
+taso <- taso |> semi_join(hist_saa |> filter(!is.na(lumipv), !is.na(uusilumi_pv), !is.na(nollapv)) |> distinct(alue), by = "alue")
+stopifnot(nrow(taso) > 0, !anyNA(taso$a), is.finite(vuosi_taso), is.finite(vuosi_sd))
+simuloi <- function(i) {
+  b <- m_kaikki$b[i, ]
+  talvi <- sample(hist_talvet, 1)
+  v <- rnorm(1, vuosi_taso, vuosi_sd)
+  d <- taso |> inner_join(hist_saa |> filter(kausi_alku == talvi), by = c("alue", "kalenterikk"))
+  eta <- d$a + v + b["lumi10"] * d$lumipv / 10 + b["uusilumi5"] * d$uusilumi_pv / 5 +
+    b["nolla5"] * d$nollapv / 5 + b["ensilumi"] * as.numeric(d$ensilumi_kk)
+  mu <- exp(eta)
+  if (anyNA(mu)) stop("Ennusteen odotusarvossa puuttuvia arvoja: ", paste(d$alue[is.na(mu)], collapse = ", "))
+  phi <- m_kaikki$dispersio
+  # Ylihajonta (phi > 1): negatiivinen binomi, jonka varianssi on phi * mu. Muuten Poisson.
+  if (phi > 1.001) sum(rnbinom(length(mu), size = mu / (phi - 1), mu = mu)) else sum(rpois(length(mu), mu))
+}
+enn_draws <- map_dbl(seq_len(2000), simuloi)
+ennuste <- tibble(kohde = "HVO koko maa (maakuntien summa), tammi–maaliskuu 2027", tehty = Sys.Date(),
+                  q05 = quantile(enn_draws, 0.05), q10 = quantile(enn_draws, 0.10), q50 = median(enn_draws),
+                  q90 = quantile(enn_draws, 0.90), q95 = quantile(enn_draws, 0.95), draws = list(enn_draws))
+# Ennuste lukitaan: tiedostoa ei koskaan ylikirjoiteta
+if (!file.exists(ennuste_polku)) qs_save(ennuste, ennuste_polku)
+ennuste <- qs_read(ennuste_polku)
+hist_q1 <- hvo |> filter(alue != "FI", month(pvm) %in% 1:3) |>
+  group_by(vuosi = year(pvm)) |> filter(n_distinct(month(pvm)) == 3L) |>
+  summarise(hvo = sum(arvo), .groups = "drop") |> filter(vuosi >= 2015)
+```
+
+```{r}
+#| label: fig-ennuste
+#| fig-height: 4.5
+#| fig-cap: "Ennuste tammi–maaliskuun 2027 henkilövahinko-onnettomuuksille (jakauma) ja toteutuneet tammi–maaliskuut 2015 alkaen (pisteet)."
+ggplot() +
+  geom_histogram(aes(x = ennuste$draws[[1]]), bins = 40, fill = "#2171b5", alpha = 0.6) +
+  geom_vline(xintercept = ennuste$q50, colour = "#2171b5", linewidth = 1) +
+  geom_point(data = hist_q1, aes(x = hvo, y = 0), colour = "#d6604d", size = 2.5) +
+  geom_text(data = hist_q1, aes(x = hvo, y = 0, label = vuosi), angle = 90, hjust = -0.3, size = 2.8, colour = "#d6604d") +
+  labs(x = "Henkilövahinkoon johtaneita onnettomuuksia tammi–maaliskuussa", y = "Arvontoja",
+       title = "Montako onnettomuutta alkuvuonna 2027?")
+```
+
+Ennuste tehtiin `r format(ennuste$tehty, "%d.%m.%Y")`, eikä sitä muuteta jälkikäteen. Mallin mukaan tammi–maaliskuussa 2027 sattuu `r fmt(ennuste$q50)` henkilövahinkoon johtanutta tieliikenneonnettomuutta. 80 %:n todennäköisyydellä luku on välillä `r fmt(ennuste$q10)`–`r fmt(ennuste$q90)` ja 90 %:n todennäköisyydellä välillä `r fmt(ennuste$q05)`–`r fmt(ennuste$q95)`.
+
+**Miten ennuste tehtiin?** Säätä ei voi ennustaa kuukausia etukäteen. Siksi ennuste arpoo tuhansia kertoja yhden vuosien 2006–2025 talvista ja kysyy, montako onnettomuutta sellaisella talvella sattuisi tämän päivän liikenteessä. Kun mukaan otetaan lisäksi mallin kertoimien epävarmuus ja onnettomuuksien satunnainen vaihtelu, tuloksena on jakauma. Ennuste tarkistetaan, kun Tilastokeskus julkaisee maaliskuun 2027 luvut.
+
+# Rajoitukset
+
+- **Liikennemäärä puuttuu.** Kuukausittaista liikennemäärää maakunnittain ei ole avoimena datana, joten malli mittaa sään kokonaisvaikutusta. Jos ihmiset jättävät lumimyrskyssä ajamatta, se näkyy pienempänä vaikutuksena, vaikka riski ajokilometriä kohden kasvaisi.
+- **Kuukausi on karkea.** Liukas aamu kestää tunteja, ei kuukautta. Kuukausitason aineisto laimentaa vaikutuksia, joten todellinen riski liukkaalla kelillä on suurempi kuin tässä mitattu kuukausivaikutus.
+- **Poliisin tietoon tulleet onnettomuudet.** Tilastossa ovat vain poliisin tietoon tulleet henkilövahinko-onnettomuudet. Osa lievistä loukkaantumisista, erityisesti pyöräilijöiden yksittäisonnettomuuksista, ei päädy tilastoon.
+- **Säähavainto ei ole keli.** Sääasema mittaa lämpötilaa ja lunta, mutta ei tien pintaa. Talvihoito, suolaus ja hiekoitus muuttavat sen, millainen keli säästä seuraa.
+
+# Miten dataa ja analyysiä voi käyttää käytännössä?
+
+- **ELY-keskukset ja Väylävirasto** voivat kohdistaa talvihoidon resursseja lumisadejaksoihin, jotka lisäävät moottoriajoneuvojen onnettomuuksia selvimmin, ja mitoittaa hoitourakoiden laatuvaatimukset sen mukaan.
+- **Liikenneturvallisuussuunnittelu** voi varautua siihen, että lauhemmat talvet tuovat pyöräilijät ja moottoripyöräilijät teille myös talvikuukausina. Kevyen liikenteen turvallisuustoimia ei voi enää ajoittaa vain kesään.
+- **Kunnat** voivat käyttää tulosta perusteluna sille, että kevyen liikenteen väylien talvihoito on terveydenhuollon ennaltaehkäisyä: jokainen vältetty henkilövahinko-onnettomuus on Väyläviraston yksikköarvolla yli puolen miljoonan euron säästö.
+- **Pelastuslaitokset ja sairaalat** voivat käyttää samaa mallia päivystyskapasiteetin ennakointiin: nollakelijakson ennuste on ennuste onnettomuuksien määrästä.
+
+# Miten tätä voi hyödyntää yrityksessä?
+
+- **Vakuutusyhtiö: sääindeksoitu riskimalli.** Autovakuutuksen vahinkokulut kasautuvat liukkaille päiville. Kun tiedetään, kuinka paljon nollakelipäivä lisää onnettomuuksia kussakin maakunnassa, vahinkovarauksen voi päivittää sääennusteen mukaan, ja jälleenvakuutuksen sääjohdannaiset voi hinnoitella omalla datalla.
+- **Kuljetusyritys: sääperusteinen ajosuunnittelu.** Kun liukkaan kelin riski on tiedossa etukäteen, aikataulupuskuria ja reittejä voi muuttaa ennen kuin keli muuttuu, ja asiakkaalle voi myydä toimitusvarmuutta, jota kilpailija ei pysty lupaamaan.
+- **Rengasliike tai korjaamo: kysynnän ennustaminen.** Ensilumen ja nollakelien ennuste kertoo, milloin kolarikorjauksiin ja renkaanvaihtoon tulee piikki. Henkilöstön ja varaosien saatavuuden voi mitoittaa sen mukaan.
+- **Työnantaja: työmatkaturvallisuus.** Liukkaan kelin varoitus voi käynnistää etätyösuosituksen. Jokainen ajamatta jäänyt työmatka liukkaalla kelillä on pois sekä onnettomuusriskistä että työtapaturmavakuutuksen kuluista.
+
+Jos haluat yhdistää oman vahinko-, kysyntä- tai logistiikkadatasi avoimeen säädataan, ota yhteyttä osoitteessa [kristianvepsalainen.com](https://www.kristianvepsalainen.com).
+
+# Lähteet
+
+**Aineistot**
+
+- Tilastokeskus: Tieliikenneonnettomuustilasto. Taulut 111g (henkilövahinko-onnettomuudet alueen, tielajin ja osallisten mukaan kuukausittain), passiivitaulu 001 (kuukausittain maakunnissa 2003–2020) ja 111f (kelin mukaan).
+- Ilmatieteen laitos: säähavainnot, kuten sarjan ensimmäisessä osassa.
+- Väylävirasto (2024): Tieliikenteen onnettomuuskustannusten yksikköarvot.
+
+**Tutkimukset**
+
+- Eisenberg, D. & Warner, K. E. (2005). Effects of Snowfalls on Motor Vehicle Collisions, Injuries, and Fatalities. *American Journal of Public Health* 95(1), 120–124.
+- Malin, F., Norros, I. & Innamaa, S. (2019). Accident risk of road and weather conditions on different road types. *Accident Analysis & Prevention* 122, 181–188. <https://doi.org/10.1016/j.aap.2018.10.014>
+- Qiu, L. & Nixon, W. A. (2008). Effects of Adverse Weather on Traffic Crashes: Systematic Review and Meta-Analysis. *Transportation Research Record* 2055, 139–146. <https://doi.org/10.3141/2055-16>

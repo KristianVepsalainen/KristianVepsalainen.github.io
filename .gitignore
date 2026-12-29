@@ -62,12 +62,14 @@ Thumbs.db
 /data/hilma/tutkihankintoja/raw
 /data/talvi/raw
 /data/peltipoliisi/cache_talvi/
+/data/ai-eval/raw/
 
 
 # Quarto build outputs
 /*.html
 en/*.html
 fractional/*.html
+posts/*.html
 site_libs/
 _site/
 .quarto/

@@ -1,0 +1,1008 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.8.27">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+
+<title>Lexverse – Kristian Vepsäläinen – Maailma on jakauma</title>
+<style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+</style>
+
+
+<script src="../site_libs/quarto-nav/quarto-nav.js"></script>
+<script src="../site_libs/quarto-nav/headroom.min.js"></script>
+<script src="../site_libs/clipboard/clipboard.min.js"></script>
+<script src="../site_libs/quarto-search/autocomplete.umd.js"></script>
+<script src="../site_libs/quarto-search/fuse.min.js"></script>
+<script src="../site_libs/quarto-search/quarto-search.js"></script>
+<meta name="quarto:offset" content="../">
+<link href="../images/favicon.png" rel="icon" type="image/png">
+<script src="../site_libs/quarto-html/quarto.js" type="module"></script>
+<script src="../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../site_libs/quarto-html/axe/axe-check.js" type="module"></script>
+<script src="../site_libs/quarto-html/popper.min.js"></script>
+<script src="../site_libs/quarto-html/tippy.umd.min.js"></script>
+<script src="../site_libs/quarto-html/anchor.min.js"></script>
+<link href="../site_libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="../site_libs/quarto-html/quarto-syntax-highlighting-ed96de9b727972fe78a7b5d16c58bf87.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="../site_libs/bootstrap/bootstrap.min.js"></script>
+<link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="../site_libs/bootstrap/bootstrap-1e85cfe5524e29f0b36e4f7815c0588c.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<script id="quarto-search-options" type="application/json">{
+  "location": "navbar",
+  "copy-button": false,
+  "collapse-after": 3,
+  "panel-placement": "end",
+  "type": "overlay",
+  "limit": 50,
+  "keyboard-shortcut": [
+    "f",
+    "/",
+    "s"
+  ],
+  "show-item-context": false,
+  "language": {
+    "search-no-results-text": "No results",
+    "search-matching-documents-text": "matching documents",
+    "search-copy-link-title": "Copy link to search",
+    "search-hide-matches-text": "Hide additional matches",
+    "search-more-match-text": "more match in this document",
+    "search-more-matches-text": "more matches in this document",
+    "search-clear-button-title": "Clear",
+    "search-text-placeholder": "",
+    "search-detached-cancel-button-title": "Cancel",
+    "search-submit-button-title": "Submit",
+    "search-label": "Search"
+  }
+}</script>
+<style>html{ scroll-behavior: smooth; }</style>
+
+
+<link rel="stylesheet" href="../kristian-theme.css">
+<meta property="og:title" content="Lexverse – Kristian Vepsäläinen – Maailma on jakauma">
+<meta property="og:description" content="A tidyverse-style standard for legal and regulatory data">
+<meta property="og:site_name" content="Kristian Vepsäläinen – Maailma on jakauma">
+<meta name="twitter:title" content="Lexverse – Kristian Vepsäläinen – Maailma on jakauma">
+<meta name="twitter:description" content="A tidyverse-style standard for legal and regulatory data">
+<meta name="twitter:card" content="summary">
+</head>
+
+<body class="nav-fixed fullcontent quarto-light">
+
+<div id="quarto-search-results"></div>
+  <header id="quarto-header" class="headroom fixed-top">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+      <div class="navbar-container container-fluid">
+      <div class="navbar-brand-container mx-auto">
+    <a class="navbar-brand" href="../index.html">
+    <span class="navbar-title">Kristian Vepsäläinen – Maailma on jakauma</span>
+    </a>
+  </div>
+            <div id="quarto-search" class="" title="Search"></div>
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+  <span class="navbar-toggler-icon"></span>
+</button>
+          <div class="collapse navbar-collapse" id="navbarCollapse">
+            <ul class="navbar-nav navbar-nav-scroll me-auto">
+  <li class="nav-item">
+    <a class="nav-link" href="../index.html"> 
+<span class="menu-text">Etusivu</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../pricing.html"> 
+<span class="menu-text">Palvelut</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../fractional/fractional.html"> 
+<span class="menu-text">Fractional Head of Data</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../blog.html"> 
+<span class="menu-text">Blogi</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../whitepapers.html"> 
+<span class="menu-text">Whitepapers</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../talks.html"> 
+<span class="menu-text">Talks</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link active" href="../lexverse/index.html" aria-current="page"> 
+<span class="menu-text">Lexverse</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../about.html"> 
+<span class="menu-text">Minusta</span></a>
+  </li>  
+</ul>
+            <ul class="navbar-nav navbar-nav-scroll ms-auto">
+  <li class="nav-item">
+    <a class="nav-link" href="../en/index.html"> 
+<span class="menu-text">🇬🇧 EN</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="mailto:kristian.vepsalainen@proton.me"> 
+<span class="menu-text">Ota yhteyttä</span></a>
+  </li>  
+  <li class="nav-item compact">
+    <a class="nav-link" href="https://www.linkedin.com/in/kristian-vepsäläinen"> <i class="bi bi-linkedin" role="img" aria-label="LinkedIn">
+</i> 
+<span class="menu-text"></span></a>
+  </li>  
+  <li class="nav-item compact">
+    <a class="nav-link" href="https://github.com/KristianVepsalainen"> <i class="bi bi-github" role="img" aria-label="GitHub">
+</i> 
+<span class="menu-text"></span></a>
+  </li>  
+  <li class="nav-item compact">
+    <a class="nav-link" href="../blog.xml"> <i class="bi bi-rss" role="img" aria-label="RSS">
+</i> 
+<span class="menu-text"></span></a>
+  </li>  
+</ul>
+          </div> <!-- /navcollapse -->
+            <div class="quarto-navbar-tools">
+  <a href="" class="quarto-reader-toggle quarto-navigation-tool px-1" onclick="window.quartoToggleReader(); return false;" title="Toggle reader mode">
+  <div class="quarto-reader-toggle-btn">
+  <i class="bi"></i>
+  </div>
+</a>
+</div>
+      </div> <!-- /container-fluid -->
+    </nav>
+</header>
+<!-- content -->
+<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
+<!-- sidebar -->
+<!-- margin-sidebar -->
+    
+<!-- main -->
+<main class="content" id="quarto-document-content">
+
+<header id="title-block-header" class="quarto-title-block default">
+<div class="quarto-title">
+<div class="quarto-title-block"><div><h1 class="title">Lexverse</h1><button type="button" class="btn code-tools-button" id="quarto-code-tools-source"><i class="bi"></i> Code</button></div></div>
+<p class="subtitle lead">A tidyverse-style standard for legal and regulatory data</p>
+</div>
+
+
+
+<div class="quarto-title-meta">
+
+    
+  
+    
+  </div>
+  
+
+
+</header>
+
+
+<div class="columns v-center">
+<div class="column" style="width:35%;">
+<p><img src="https://kristianvepsalainen.com/images/kristian-vepsalainen.jpg" class="img-fluid rounded"></p>
+</div><div class="column" style="width:65%;">
+<p><strong>An open-source ecosystem for legal data analytics in R.</strong></p>
+<p>A family of R packages, built one jurisdiction at a time, that share a common grammar for accessing, wrangling and analysing legislation, court decisions and regulatory data.</p>
+</div>
+</div>
+<hr>
+<section id="the-lexverse-manifesto" class="level1">
+<h1>The Lexverse Manifesto</h1>
+<section id="law-is-data.-its-time-we-treated-it-that-way." class="level3">
+<h3 class="anchored" data-anchor-id="law-is-data.-its-time-we-treated-it-that-way.">Law is data. It’s time we treated it that way.</h3>
+<p>Every year, parliaments, courts and administrations produce an ocean of legal text: statutes, directives, judgments, amendments and metadata trails stretching back decades. It is public. It is, in principle, open. And yet almost none of it is <em>usable</em>, not by researchers, not by journalists, not by compliance teams, not by the citizens it governs. It sits behind clunky search portals and inconsistent APIs, one jurisdiction at a time, each with its own quirks, each requiring its own bespoke scraper written from scratch.</p>
+<p>This is absurd. Weather data, financial data and genomic data all have mature, standardised tooling that lets a researcher go from question to answer in minutes. Legal data deserves the same.</p>
+<p><strong>Lexverse is an attempt to build that tooling, one country at a time, in the open, in R.</strong></p>
+</section>
+<section id="the-idea" class="level2">
+<h2 class="anchored" data-anchor-id="the-idea">The idea</h2>
+<p>Take the <code>tidyverse</code>, the family of R packages that gave data analysts a shared grammar, shared conventions and a shared philosophy for working with data, and build its equivalent for legal and regulatory data. Not one monolithic package trying to model every legal system on earth, but a <em>constellation</em> of small, focused packages that all speak the same dialect:</p>
+<ul>
+<li>the same naming conventions (<code>flx_</code>, <code>swe_</code>, <code>dlx_</code>, <code>etx_</code>, one prefix per jurisdiction),</li>
+<li>the same tibble-first, pipe-friendly design,</li>
+<li>the same <code>status</code> and <code>source_url</code> columns on every result, so you always know what you got and where it came from,</li>
+<li>the same commitment to reproducibility and CRAN-grade quality,</li>
+<li>and the same underlying belief that a legal data pipeline should be something a researcher installs with one line of code, not something they reverse-engineer from a government website.</li>
+</ul>
+<p>The ecosystem has two layers. The first is <strong>data access</strong>: one package per jurisdiction, each wrapping its country’s official open data API. The second is <strong>analysis</strong>: packages that sit on top of a shared core, <code>lexcore</code>, which converts the output of every national package into the same standard structures. Once Finnish, Swedish, Danish, Estonian and EU documents all look the same, you can bind them into one table and analyse them together, without ever writing a scraper and without ever wondering whether the data you pulled last month still matches the data you’d pull today.</p>
+</section>
+<section id="why-this-matters" class="level2">
+<h2 class="anchored" data-anchor-id="why-this-matters">Why this matters</h2>
+<p>Right now, working with legal data means paying one of two costs. Either you pay a vendor (a legal-tech platform, a commercial database, a bespoke consultancy) for access to data that is, underneath the paywall, public. Or you pay in time: weeks spent writing scrapers against portals that change their HTML without notice, parsing inconsistent date formats, chasing down which version of a statute was actually in force on a given day. Both costs fall hardest on exactly the people who can least afford them: students, early-career researchers, small newsrooms, civil society organisations and one-person compliance teams inside SMEs.</p>
+<p>A shared, open, well-tested toolkit collapses both costs at once. Not to zero, because legal data will always be messy and every jurisdiction has real quirks that need real engineering, but down to the point where the interesting question isn’t “how do I get the data” but “what does the data tell me.” That shift, multiplied across every researcher, journalist and analyst who ever touches legal data again, is the actual point of lexverse. It isn’t really about R packages. It’s about who gets to ask questions of the law, and how much friction stands between the question and the answer.</p>
+</section>
+<section id="who-uses-this-and-for-what" class="level2">
+<h2 class="anchored" data-anchor-id="who-uses-this-and-for-what">Who uses this, and for what</h2>
+<p>Lexverse isn’t built for one audience. It’s built to be the common substrate under several audiences that are already asking similar questions of very different data:</p>
+<p><strong>Academic and legal researchers.</strong> Comparative law, political science and legal informatics scholars who want to study how legislation evolves, how court doctrine shifts over time, or how EU directives get transposed differently across member states. Instead of hand-coding a dataset for one paper and throwing it away, they build on a shared package, cite it, and leave something reusable behind for the next researcher.</p>
+<p><strong>Journalists and OSINT investigators.</strong> Reporters and open-source investigators tracking regulatory changes, lobbying influence on legislation, or patterns in court rulings across borders. A five-minute <code>install.packages()</code> call replaces the “data journalist spends a week scraping a parliament website” story that happens over and over, in every country, because nobody built the tool the last time either.</p>
+<p><strong>Compliance, legal-tech and RegTech teams.</strong> In-house compliance functions and legal-tech vendors who need to monitor regulatory changes across jurisdictions programmatically, rather than relying on manual bulletin-reading or expensive commercial feeds. This is close to home for me. I work in financial-services compliance, and I know exactly how much of that work is still done by a human reading a PDF that a well-built API could have delivered as a tibble.</p>
+<p><strong>Policy analysts and civic-tech organisations.</strong> Think tanks, NGOs and public-sector teams building dashboards or impact assessments on legislative activity, who need reliable, reproducible data pipelines rather than one-off exports they can’t audit or rerun.</p>
+<p><strong>Data scientists and consultants</strong>, like me, who want legal and regulatory signals as <em>features</em>, not just documents: how regulatory density in a sector correlates with market entry, how the pace of legislative change predicts compliance cost, how court activity in one country leads or lags policy shifts in another. That kind of analysis is basically impossible today without a small army of research assistants. It shouldn’t be.</p>
+</section>
+<section id="where-things-stand" class="level2">
+<h2 class="anchored" data-anchor-id="where-things-stand">Where things stand</h2>
+<p>Lexverse isn’t a whitepaper. Four packages are on CRAN today, a fifth is in review, and the shared core that ties them together is being built.</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Package</th>
+<th style="text-align: left;">Jurisdiction / role</th>
+<th style="text-align: left;">Status</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><a href="https://cran.r-project.org/web/packages/eurlex">eurlex</a></td>
+<td style="text-align: left;">European Union</td>
+<td style="text-align: left;">On CRAN (contributor)</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="https://cran.r-project.org/web/packages/finlex/">finlex</a></td>
+<td style="text-align: left;">Finland</td>
+<td style="text-align: left;">On CRAN</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><a href="https://cran.r-project.org/web/packages/swelex/">swelex</a></td>
+<td style="text-align: left;">Sweden</td>
+<td style="text-align: left;">On CRAN</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="https://cran.r-project.org/web/packages/danlex">danlex</a></td>
+<td style="text-align: left;">Denmark</td>
+<td style="text-align: left;">On CRAN</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">estilex</td>
+<td style="text-align: left;">Estonia</td>
+<td style="text-align: left;">Submitted to CRAN</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="https://github.com/KristianVepsalainen/lexcore">lexcore</a></td>
+<td style="text-align: left;">Shared core for all of the above</td>
+<td style="text-align: left;">In development</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><a href="https://github.com/OxfordIHTM/africalaws">africalaws</a></td>
+<td style="text-align: left;">African legal instruments</td>
+<td style="text-align: left;">Contributor</td>
+</tr>
+</tbody>
+</table>
+<p><strong><a href="https://cran.r-project.org/web/packages/eurlex">eurlex</a></strong> gives R users direct access to EU legislation and case law through the Publications Office’s SPARQL and REST APIs. It was built by Michal Ovádek, and it is where lexverse started for me. My contributions helped bring the package back to CRAN, and I have since rewritten its query engine as a data-driven builder, verified against the old one with a byte-identity test harness, and added new fields such as subject-matter classification and Official Journal references.</p>
+<p><strong><a href="https://cran.r-project.org/web/packages/finlex/">finlex</a></strong> wraps Finland’s Finlex Open Data API: statutes, consolidated texts, metadata and amendment histories, delivered as clean tibbles. It was the first fully independent jurisdiction package in the family and set the pattern the others follow.</p>
+<p><strong><a href="https://cran.r-project.org/web/packages/swelex/">swelex</a></strong> does the same for Sweden on top of the Riksdag’s open data, with search, full consolidated texts, metadata and a check for whether a statute has been repealed.</p>
+<p><strong><a href="https://cran.r-project.org/web/packages/danlex">danlex</a></strong> covers Denmark through Retsinformation’s ELI API, the broadest of the national packages so far.</p>
+<p><strong>estilex</strong> brings in Estonia via Riigi Teataja, and it adds something none of the others can: section-aligned parallel texts. Estonian acts and their English translations share identical section numbering, and each consolidated version links to the translation made for it, so translation fidelity becomes something you can measure as a time series rather than just assume.</p>
+<p><strong><a href="https://github.com/KristianVepsalainen/lexcore">lexcore</a></strong> is the first package that is not about fetching data but about making it comparable. It defines three standard structures (<code>lex_documents</code>, <code>lex_citations</code> and <code>lex_texts</code>, the last one at the level of individual sections) with converters for eurlex, finlex, swelex, danlex and estilex, and a cross-jurisdiction identifier so that a Danish act and a Finnish one can sit in the same table without colliding.</p>
+<p><strong><a href="https://github.com/OxfordIHTM/africalaws">africalaws</a></strong>, maintained by Ernest Guevarra, wraps Laws.Africa’s Content API for African legal instruments. I have contributed functions for tables of contents and document content, because a standard that only covers Europe isn’t a standard. It’s a regional exception.</p>
+</section>
+<section id="where-this-is-going" class="level2">
+<h2 class="anchored" data-anchor-id="where-this-is-going">Where this is going</h2>
+<p>Four countries and the EU are a start. They are not the destination.</p>
+<p>The immediate next step is depth rather than breadth. <code>lexcore</code> goes to CRAN once estilex is accepted, and before that its citation structure is being stress-tested with a prototype of <strong><code>lexnet</code></strong>, a network-analysis package for citations and amendments between acts, so that the schema can still change if real use shows it needs to. After <code>lexnet</code> comes <strong><code>lextext</code></strong>, for text-level comparison across jurisdictions and languages. The existing national packages will get the improvements that building <code>lexcore</code> exposed, such as finer section-level text in finlex.</p>
+<p>New countries come after that, following the pattern the earlier packages established, each one faster to build than the last because the scaffolding, the conventions and the lessons already exist. Lithuania, Norway and Iceland are the natural next candidates, with the UK, Germany, France, Italy and Spain further down the road. Somewhere along that road, “lexverse” stops being an ambition and starts being infrastructure: the default way researchers, journalists and compliance professionals reach for legal data in R, the way they already reach for <code>dplyr</code> when they want to wrangle a data frame.</p>
+<p>Once enough jurisdictions exist side by side, something new becomes possible that no single package could ever offer: comparative analysis at scale. How does the pace of environmental legislation in the Nordics compare to the Baltics? Does a directive get transposed faster in countries with unicameral parliaments? Which jurisdictions’ courts cite each other’s case law, and how has that changed over a decade? Questions like these are currently the domain of teams with grant funding and years to spend. Lexverse aims to make them the domain of anyone with R installed and a free afternoon.</p>
+<p>Take one concrete example. There is decades of EU research on <em>when</em> a member state transposes a directive into national law, and the European Commission itself tracks transposition deadlines and infringement procedures. But almost nobody has measured <em>how faithfully</em> the text actually travels: whether a directive gets copied nearly verbatim, tightened well beyond what Brussels required (“gold-plating”), or quietly watered down in translation. Not because the question isn’t interesting (it’s a natural one for anyone studying legal families, political ideology or regulatory compliance) but because answering it at scale requires machine-readable access to both the original directive text <em>and</em> every member state’s implementing legislation, harmonised enough to compare programmatically. No single country has built that pipeline in isolation, and building all 27 by hand has simply been too expensive for any one research team to justify. That is precisely the gap this package family is built to close. <code>eurlex</code> already exposes the directive side. Finland, Sweden, Denmark and Estonia now supply the national side for four member states, and <code>lexcore</code> puts all of them into the same shape. Each new national package extends the comparison by one more jurisdiction, until a question that was once a multi-year grant proposal becomes a single afternoon’s analysis.</p>
+<p>I want legal open data to be treated with the same rigour, the same reproducibility and the same generosity as the best of the open-source data science world, because the law belongs to everyone, and the tools to analyse it should too.</p>
+</section>
+<section id="join-in" class="level2">
+<h2 class="anchored" data-anchor-id="join-in">Join in</h2>
+<p>This is bigger than one person, and it’s meant to be. If you work with legal, regulatory or judicial data, in your own country, in your own language, in your own field, there’s a place for you here:</p>
+<ul>
+<li><strong>Use the packages.</strong> Install them, break them, file issues. Nothing improves a package faster than someone actually depending on it.</li>
+<li><strong>Contribute code.</strong> Bug fixes, tests, new features, documentation: all of it matters, and all of it is welcome via GitHub.</li>
+<li><strong>Build the next package.</strong> If you know your country’s legal data landscape and it isn’t part of the lexverse family yet, let’s talk about changing that.</li>
+<li><strong>Just talk to me.</strong> Ideas, criticism, war stories about wrestling with government APIs: I want to hear all of it.</li>
+</ul>
+<p>Reach out via <a href="mailto:kristian.vepsalainen@proton.me">email</a> or find me on <a href="https://github.com/KristianVepsalainen">GitHub</a> and <a href="https://www.linkedin.com/in/kristian-vepsäläinen">LinkedIn</a>.</p>
+<p>The law was never meant to be illegible. Let’s make it legible, one package at a time.</p>
+
+
+<!-- -->
+
+</section>
+</section>
+
+</main> <!-- /main -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+    const viewSource = window.document.getElementById('quarto-view-source') ||
+                       window.document.getElementById('quarto-code-tools-source');
+    if (viewSource) {
+      const sourceUrl = viewSource.getAttribute("data-quarto-source-url");
+      viewSource.addEventListener("click", function(e) {
+        if (sourceUrl) {
+          // rstudio viewer pane
+          if (/\bcapabilities=\b/.test(window.location)) {
+            window.open(sourceUrl);
+          } else {
+            window.location.href = sourceUrl;
+          }
+        } else {
+          const modal = new bootstrap.Modal(document.getElementById('quarto-embedded-source-code-modal'));
+          modal.show();
+        }
+        return false;
+      });
+    }
+    function toggleCodeHandler(show) {
+      return function(e) {
+        const detailsSrc = window.document.querySelectorAll(".cell > details > .sourceCode");
+        for (let i=0; i<detailsSrc.length; i++) {
+          const details = detailsSrc[i].parentElement;
+          if (show) {
+            details.open = true;
+          } else {
+            details.removeAttribute("open");
+          }
+        }
+        const cellCodeDivs = window.document.querySelectorAll(".cell > .sourceCode");
+        const fromCls = show ? "hidden" : "unhidden";
+        const toCls = show ? "unhidden" : "hidden";
+        for (let i=0; i<cellCodeDivs.length; i++) {
+          const codeDiv = cellCodeDivs[i];
+          if (codeDiv.classList.contains(fromCls)) {
+            codeDiv.classList.remove(fromCls);
+            codeDiv.classList.add(toCls);
+          } 
+        }
+        return false;
+      }
+    }
+    const hideAllCode = window.document.getElementById("quarto-hide-all-code");
+    if (hideAllCode) {
+      hideAllCode.addEventListener("click", toggleCodeHandler(false));
+    }
+    const showAllCode = window.document.getElementById("quarto-show-all-code");
+    if (showAllCode) {
+      showAllCode.addEventListener("click", toggleCodeHandler(true));
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp("https:\/\/kristianvepsalainen\.com");
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+            // target, if specified
+            link.setAttribute("target", "_blank");
+            if (link.getAttribute("rel") === null) {
+              link.setAttribute("rel", "noopener");
+            }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+<input type="hidden" id="giscus-base-theme" value="light">
+<input type="hidden" id="giscus-alt-theme" value="light">
+<script>
+  function loadGiscus() {
+    // Function to get the theme based on body class
+    const getTheme = () => {
+      let baseTheme = document.getElementById('giscus-base-theme').value;
+      let altTheme = document.getElementById('giscus-alt-theme').value;
+      return document.body.classList.contains('quarto-dark') ? altTheme : baseTheme;
+    };
+    const script = document.createElement("script");
+    script.src = "https://giscus.app/client.js";
+    script.async = true;
+    script.dataset.repo = "KristianVepsalainen/KristianVepsalainen.github.io";
+    script.dataset.repoId = "R_kgDORbGjOA";
+    script.dataset.category = "General";
+    script.dataset.categoryId = "DIC_kwDORbGjOM4C38fV";
+    script.dataset.mapping = "pathname";
+    script.dataset.reactionsEnabled = "1";
+    script.dataset.emitMetadata = "0";
+    script.dataset.inputPosition = "bottom";
+    script.dataset.theme = getTheme();
+    script.dataset.lang = "en";
+    script.crossOrigin = "anonymous";
+    // Append the script to the desired div instead of at the end of the body
+    document.getElementById("quarto-content").appendChild(script);
+  }
+  loadGiscus();
+</script><div class="modal fade" id="quarto-embedded-source-code-modal" tabindex="-1" aria-labelledby="quarto-embedded-source-code-modal-label" aria-hidden="true"><div class="modal-dialog modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h5 class="modal-title" id="quarto-embedded-source-code-modal-label">Source Code</h5><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body"><div class="">
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb1" data-shortcodes="false"><pre class="sourceCode markdown code-with-copy"><code class="sourceCode markdown"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co">---</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="an">title:</span><span class="co"> "Lexverse"</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="an">subtitle:</span><span class="co"> "A tidyverse-style standard for legal and regulatory data"</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="an">format:</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="co">  html:</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="co">    toc: false</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="co">    page-layout: article</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="co">---</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>::: {.columns .v-center}</span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>::: {.column width="35%"}</span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="al">![](https://kristianvepsalainen.com/images/kristian-vepsalainen.jpg)</span>{.img-fluid .rounded}</span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>:::</span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>::: {.column width="65%"}</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>**An open-source ecosystem for legal data analytics in R.**</span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>A family of R packages, built one jurisdiction at a time, that share a common grammar for accessing, wrangling and analysing legislation, court decisions and regulatory data.</span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>:::</span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-24"><a href="#cb1-24" aria-hidden="true" tabindex="-1"></a>:::</span>
+<span id="cb1-25"><a href="#cb1-25" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-26"><a href="#cb1-26" aria-hidden="true" tabindex="-1"></a>---</span>
+<span id="cb1-27"><a href="#cb1-27" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-28"><a href="#cb1-28" aria-hidden="true" tabindex="-1"></a><span class="fu"># The Lexverse Manifesto</span></span>
+<span id="cb1-29"><a href="#cb1-29" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-30"><a href="#cb1-30" aria-hidden="true" tabindex="-1"></a><span class="fu">### Law is data. It's time we treated it that way.</span></span>
+<span id="cb1-31"><a href="#cb1-31" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-32"><a href="#cb1-32" aria-hidden="true" tabindex="-1"></a>Every year, parliaments, courts and administrations produce an ocean of legal text: statutes, directives, judgments, amendments and metadata trails stretching back decades. It is public. It is, in principle, open. And yet almost none of it is *usable*, not by researchers, not by journalists, not by compliance teams, not by the citizens it governs. It sits behind clunky search portals and inconsistent APIs, one jurisdiction at a time, each with its own quirks, each requiring its own bespoke scraper written from scratch.</span>
+<span id="cb1-33"><a href="#cb1-33" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-34"><a href="#cb1-34" aria-hidden="true" tabindex="-1"></a>This is absurd. Weather data, financial data and genomic data all have mature, standardised tooling that lets a researcher go from question to answer in minutes. Legal data deserves the same.</span>
+<span id="cb1-35"><a href="#cb1-35" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-36"><a href="#cb1-36" aria-hidden="true" tabindex="-1"></a>**Lexverse is an attempt to build that tooling, one country at a time, in the open, in R.**</span>
+<span id="cb1-37"><a href="#cb1-37" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-38"><a href="#cb1-38" aria-hidden="true" tabindex="-1"></a><span class="fu">## The idea</span></span>
+<span id="cb1-39"><a href="#cb1-39" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-40"><a href="#cb1-40" aria-hidden="true" tabindex="-1"></a>Take the <span class="in">`tidyverse`</span>, the family of R packages that gave data analysts a shared grammar, shared conventions and a shared philosophy for working with data, and build its equivalent for legal and regulatory data. Not one monolithic package trying to model every legal system on earth, but a *constellation* of small, focused packages that all speak the same dialect:</span>
+<span id="cb1-41"><a href="#cb1-41" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-42"><a href="#cb1-42" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>the same naming conventions (<span class="in">`flx_`</span>, <span class="in">`swe_`</span>, <span class="in">`dlx_`</span>, <span class="in">`etx_`</span>, one prefix per jurisdiction),</span>
+<span id="cb1-43"><a href="#cb1-43" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>the same tibble-first, pipe-friendly design,</span>
+<span id="cb1-44"><a href="#cb1-44" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>the same <span class="in">`status`</span> and <span class="in">`source_url`</span> columns on every result, so you always know what you got and where it came from,</span>
+<span id="cb1-45"><a href="#cb1-45" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>the same commitment to reproducibility and CRAN-grade quality,</span>
+<span id="cb1-46"><a href="#cb1-46" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>and the same underlying belief that a legal data pipeline should be something a researcher installs with one line of code, not something they reverse-engineer from a government website.</span>
+<span id="cb1-47"><a href="#cb1-47" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-48"><a href="#cb1-48" aria-hidden="true" tabindex="-1"></a>The ecosystem has two layers. The first is **data access**: one package per jurisdiction, each wrapping its country's official open data API. The second is **analysis**: packages that sit on top of a shared core, <span class="in">`lexcore`</span>, which converts the output of every national package into the same standard structures. Once Finnish, Swedish, Danish, Estonian and EU documents all look the same, you can bind them into one table and analyse them together, without ever writing a scraper and without ever wondering whether the data you pulled last month still matches the data you'd pull today.</span>
+<span id="cb1-49"><a href="#cb1-49" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-50"><a href="#cb1-50" aria-hidden="true" tabindex="-1"></a><span class="fu">## Why this matters</span></span>
+<span id="cb1-51"><a href="#cb1-51" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-52"><a href="#cb1-52" aria-hidden="true" tabindex="-1"></a>Right now, working with legal data means paying one of two costs. Either you pay a vendor (a legal-tech platform, a commercial database, a bespoke consultancy) for access to data that is, underneath the paywall, public. Or you pay in time: weeks spent writing scrapers against portals that change their HTML without notice, parsing inconsistent date formats, chasing down which version of a statute was actually in force on a given day. Both costs fall hardest on exactly the people who can least afford them: students, early-career researchers, small newsrooms, civil society organisations and one-person compliance teams inside SMEs.</span>
+<span id="cb1-53"><a href="#cb1-53" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-54"><a href="#cb1-54" aria-hidden="true" tabindex="-1"></a>A shared, open, well-tested toolkit collapses both costs at once. Not to zero, because legal data will always be messy and every jurisdiction has real quirks that need real engineering, but down to the point where the interesting question isn't "how do I get the data" but "what does the data tell me." That shift, multiplied across every researcher, journalist and analyst who ever touches legal data again, is the actual point of lexverse. It isn't really about R packages. It's about who gets to ask questions of the law, and how much friction stands between the question and the answer.</span>
+<span id="cb1-55"><a href="#cb1-55" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-56"><a href="#cb1-56" aria-hidden="true" tabindex="-1"></a><span class="fu">## Who uses this, and for what</span></span>
+<span id="cb1-57"><a href="#cb1-57" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-58"><a href="#cb1-58" aria-hidden="true" tabindex="-1"></a>Lexverse isn't built for one audience. It's built to be the common substrate under several audiences that are already asking similar questions of very different data:</span>
+<span id="cb1-59"><a href="#cb1-59" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-60"><a href="#cb1-60" aria-hidden="true" tabindex="-1"></a>**Academic and legal researchers.** Comparative law, political science and legal informatics scholars who want to study how legislation evolves, how court doctrine shifts over time, or how EU directives get transposed differently across member states. Instead of hand-coding a dataset for one paper and throwing it away, they build on a shared package, cite it, and leave something reusable behind for the next researcher.</span>
+<span id="cb1-61"><a href="#cb1-61" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-62"><a href="#cb1-62" aria-hidden="true" tabindex="-1"></a>**Journalists and OSINT investigators.** Reporters and open-source investigators tracking regulatory changes, lobbying influence on legislation, or patterns in court rulings across borders. A five-minute <span class="in">`install.packages()`</span> call replaces the "data journalist spends a week scraping a parliament website" story that happens over and over, in every country, because nobody built the tool the last time either.</span>
+<span id="cb1-63"><a href="#cb1-63" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-64"><a href="#cb1-64" aria-hidden="true" tabindex="-1"></a>**Compliance, legal-tech and RegTech teams.** In-house compliance functions and legal-tech vendors who need to monitor regulatory changes across jurisdictions programmatically, rather than relying on manual bulletin-reading or expensive commercial feeds. This is close to home for me. I work in financial-services compliance, and I know exactly how much of that work is still done by a human reading a PDF that a well-built API could have delivered as a tibble.</span>
+<span id="cb1-65"><a href="#cb1-65" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-66"><a href="#cb1-66" aria-hidden="true" tabindex="-1"></a>**Policy analysts and civic-tech organisations.** Think tanks, NGOs and public-sector teams building dashboards or impact assessments on legislative activity, who need reliable, reproducible data pipelines rather than one-off exports they can't audit or rerun.</span>
+<span id="cb1-67"><a href="#cb1-67" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-68"><a href="#cb1-68" aria-hidden="true" tabindex="-1"></a>**Data scientists and consultants**, like me, who want legal and regulatory signals as *features*, not just documents: how regulatory density in a sector correlates with market entry, how the pace of legislative change predicts compliance cost, how court activity in one country leads or lags policy shifts in another. That kind of analysis is basically impossible today without a small army of research assistants. It shouldn't be.</span>
+<span id="cb1-69"><a href="#cb1-69" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-70"><a href="#cb1-70" aria-hidden="true" tabindex="-1"></a><span class="fu">## Where things stand</span></span>
+<span id="cb1-71"><a href="#cb1-71" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-72"><a href="#cb1-72" aria-hidden="true" tabindex="-1"></a>Lexverse isn't a whitepaper. Four packages are on CRAN today, a fifth is in review, and the shared core that ties them together is being built.</span>
+<span id="cb1-73"><a href="#cb1-73" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-74"><a href="#cb1-74" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> Package <span class="pp">|</span> Jurisdiction / role <span class="pp">|</span> Status <span class="pp">|</span></span>
+<span id="cb1-75"><a href="#cb1-75" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span>:--<span class="pp">|</span>:--<span class="pp">|</span>:--<span class="pp">|</span></span>
+<span id="cb1-76"><a href="#cb1-76" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> <span class="co">[</span><span class="ot">eurlex</span><span class="co">](https://cran.r-project.org/web/packages/eurlex)</span> <span class="pp">|</span> European Union <span class="pp">|</span> On CRAN (contributor) <span class="pp">|</span></span>
+<span id="cb1-77"><a href="#cb1-77" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> <span class="co">[</span><span class="ot">finlex</span><span class="co">](https://cran.r-project.org/web/packages/finlex/)</span> <span class="pp">|</span> Finland <span class="pp">|</span> On CRAN <span class="pp">|</span></span>
+<span id="cb1-78"><a href="#cb1-78" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> <span class="co">[</span><span class="ot">swelex</span><span class="co">](https://cran.r-project.org/web/packages/swelex/)</span> <span class="pp">|</span> Sweden <span class="pp">|</span> On CRAN <span class="pp">|</span></span>
+<span id="cb1-79"><a href="#cb1-79" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> <span class="co">[</span><span class="ot">danlex</span><span class="co">](https://cran.r-project.org/web/packages/danlex)</span> <span class="pp">|</span> Denmark <span class="pp">|</span> On CRAN <span class="pp">|</span></span>
+<span id="cb1-80"><a href="#cb1-80" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> estilex <span class="pp">|</span> Estonia <span class="pp">|</span> Submitted to CRAN <span class="pp">|</span></span>
+<span id="cb1-81"><a href="#cb1-81" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> <span class="co">[</span><span class="ot">lexcore</span><span class="co">](https://github.com/KristianVepsalainen/lexcore)</span> <span class="pp">|</span> Shared core for all of the above <span class="pp">|</span> In development <span class="pp">|</span></span>
+<span id="cb1-82"><a href="#cb1-82" aria-hidden="true" tabindex="-1"></a><span class="pp">|</span> <span class="co">[</span><span class="ot">africalaws</span><span class="co">](https://github.com/OxfordIHTM/africalaws)</span> <span class="pp">|</span> African legal instruments <span class="pp">|</span> Contributor <span class="pp">|</span></span>
+<span id="cb1-83"><a href="#cb1-83" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-84"><a href="#cb1-84" aria-hidden="true" tabindex="-1"></a>**[eurlex](https://cran.r-project.org/web/packages/eurlex)** gives R users direct access to EU legislation and case law through the Publications Office's SPARQL and REST APIs. It was built by Michal Ovádek, and it is where lexverse started for me. My contributions helped bring the package back to CRAN, and I have since rewritten its query engine as a data-driven builder, verified against the old one with a byte-identity test harness, and added new fields such as subject-matter classification and Official Journal references.</span>
+<span id="cb1-85"><a href="#cb1-85" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-86"><a href="#cb1-86" aria-hidden="true" tabindex="-1"></a>**[finlex](https://cran.r-project.org/web/packages/finlex/)** wraps Finland's Finlex Open Data API: statutes, consolidated texts, metadata and amendment histories, delivered as clean tibbles. It was the first fully independent jurisdiction package in the family and set the pattern the others follow.</span>
+<span id="cb1-87"><a href="#cb1-87" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-88"><a href="#cb1-88" aria-hidden="true" tabindex="-1"></a>**[swelex](https://cran.r-project.org/web/packages/swelex/)** does the same for Sweden on top of the Riksdag's open data, with search, full consolidated texts, metadata and a check for whether a statute has been repealed.</span>
+<span id="cb1-89"><a href="#cb1-89" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-90"><a href="#cb1-90" aria-hidden="true" tabindex="-1"></a>**[danlex](https://cran.r-project.org/web/packages/danlex)** covers Denmark through Retsinformation's ELI API, the broadest of the national packages so far.</span>
+<span id="cb1-91"><a href="#cb1-91" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-92"><a href="#cb1-92" aria-hidden="true" tabindex="-1"></a>**estilex** brings in Estonia via Riigi Teataja, and it adds something none of the others can: section-aligned parallel texts. Estonian acts and their English translations share identical section numbering, and each consolidated version links to the translation made for it, so translation fidelity becomes something you can measure as a time series rather than just assume.</span>
+<span id="cb1-93"><a href="#cb1-93" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-94"><a href="#cb1-94" aria-hidden="true" tabindex="-1"></a>**[lexcore](https://github.com/KristianVepsalainen/lexcore)** is the first package that is not about fetching data but about making it comparable. It defines three standard structures (<span class="in">`lex_documents`</span>, <span class="in">`lex_citations`</span> and <span class="in">`lex_texts`</span>, the last one at the level of individual sections) with converters for eurlex, finlex, swelex, danlex and estilex, and a cross-jurisdiction identifier so that a Danish act and a Finnish one can sit in the same table without colliding.</span>
+<span id="cb1-95"><a href="#cb1-95" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-96"><a href="#cb1-96" aria-hidden="true" tabindex="-1"></a>**[africalaws](https://github.com/OxfordIHTM/africalaws)**, maintained by Ernest Guevarra, wraps Laws.Africa's Content API for African legal instruments. I have contributed functions for tables of contents and document content, because a standard that only covers Europe isn't a standard. It's a regional exception.</span>
+<span id="cb1-97"><a href="#cb1-97" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-98"><a href="#cb1-98" aria-hidden="true" tabindex="-1"></a><span class="fu">## Where this is going</span></span>
+<span id="cb1-99"><a href="#cb1-99" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-100"><a href="#cb1-100" aria-hidden="true" tabindex="-1"></a>Four countries and the EU are a start. They are not the destination.</span>
+<span id="cb1-101"><a href="#cb1-101" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-102"><a href="#cb1-102" aria-hidden="true" tabindex="-1"></a>The immediate next step is depth rather than breadth. <span class="in">`lexcore`</span> goes to CRAN once estilex is accepted, and before that its citation structure is being stress-tested with a prototype of **`lexnet`**, a network-analysis package for citations and amendments between acts, so that the schema can still change if real use shows it needs to. After `lexnet` comes **`lextext`**, for text-level comparison across jurisdictions and languages. The existing national packages will get the improvements that building <span class="in">`lexcore`</span> exposed, such as finer section-level text in finlex.</span>
+<span id="cb1-103"><a href="#cb1-103" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-104"><a href="#cb1-104" aria-hidden="true" tabindex="-1"></a>New countries come after that, following the pattern the earlier packages established, each one faster to build than the last because the scaffolding, the conventions and the lessons already exist. Lithuania, Norway and Iceland are the natural next candidates, with the UK, Germany, France, Italy and Spain further down the road. Somewhere along that road, "lexverse" stops being an ambition and starts being infrastructure: the default way researchers, journalists and compliance professionals reach for legal data in R, the way they already reach for <span class="in">`dplyr`</span> when they want to wrangle a data frame.</span>
+<span id="cb1-105"><a href="#cb1-105" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-106"><a href="#cb1-106" aria-hidden="true" tabindex="-1"></a>Once enough jurisdictions exist side by side, something new becomes possible that no single package could ever offer: comparative analysis at scale. How does the pace of environmental legislation in the Nordics compare to the Baltics? Does a directive get transposed faster in countries with unicameral parliaments? Which jurisdictions' courts cite each other's case law, and how has that changed over a decade? Questions like these are currently the domain of teams with grant funding and years to spend. Lexverse aims to make them the domain of anyone with R installed and a free afternoon.</span>
+<span id="cb1-107"><a href="#cb1-107" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-108"><a href="#cb1-108" aria-hidden="true" tabindex="-1"></a>Take one concrete example. There is decades of EU research on *when* a member state transposes a directive into national law, and the European Commission itself tracks transposition deadlines and infringement procedures. But almost nobody has measured *how faithfully* the text actually travels: whether a directive gets copied nearly verbatim, tightened well beyond what Brussels required ("gold-plating"), or quietly watered down in translation. Not because the question isn't interesting (it's a natural one for anyone studying legal families, political ideology or regulatory compliance) but because answering it at scale requires machine-readable access to both the original directive text *and* every member state's implementing legislation, harmonised enough to compare programmatically. No single country has built that pipeline in isolation, and building all 27 by hand has simply been too expensive for any one research team to justify. That is precisely the gap this package family is built to close. <span class="in">`eurlex`</span> already exposes the directive side. Finland, Sweden, Denmark and Estonia now supply the national side for four member states, and <span class="in">`lexcore`</span> puts all of them into the same shape. Each new national package extends the comparison by one more jurisdiction, until a question that was once a multi-year grant proposal becomes a single afternoon's analysis.</span>
+<span id="cb1-109"><a href="#cb1-109" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-110"><a href="#cb1-110" aria-hidden="true" tabindex="-1"></a>I want legal open data to be treated with the same rigour, the same reproducibility and the same generosity as the best of the open-source data science world, because the law belongs to everyone, and the tools to analyse it should too.</span>
+<span id="cb1-111"><a href="#cb1-111" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-112"><a href="#cb1-112" aria-hidden="true" tabindex="-1"></a><span class="fu">## Join in</span></span>
+<span id="cb1-113"><a href="#cb1-113" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-114"><a href="#cb1-114" aria-hidden="true" tabindex="-1"></a>This is bigger than one person, and it's meant to be. If you work with legal, regulatory or judicial data, in your own country, in your own language, in your own field, there's a place for you here:</span>
+<span id="cb1-115"><a href="#cb1-115" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-116"><a href="#cb1-116" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>**Use the packages.** Install them, break them, file issues. Nothing improves a package faster than someone actually depending on it.</span>
+<span id="cb1-117"><a href="#cb1-117" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>**Contribute code.** Bug fixes, tests, new features, documentation: all of it matters, and all of it is welcome via GitHub.</span>
+<span id="cb1-118"><a href="#cb1-118" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>**Build the next package.** If you know your country's legal data landscape and it isn't part of the lexverse family yet, let's talk about changing that.</span>
+<span id="cb1-119"><a href="#cb1-119" aria-hidden="true" tabindex="-1"></a><span class="ss">- </span>**Just talk to me.** Ideas, criticism, war stories about wrestling with government APIs: I want to hear all of it.</span>
+<span id="cb1-120"><a href="#cb1-120" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-121"><a href="#cb1-121" aria-hidden="true" tabindex="-1"></a>Reach out via <span class="co">[</span><span class="ot">email</span><span class="co">](mailto:kristian.vepsalainen@proton.me)</span> or find me on <span class="co">[</span><span class="ot">GitHub</span><span class="co">](https://github.com/KristianVepsalainen)</span> and <span class="co">[</span><span class="ot">LinkedIn</span><span class="co">](https://www.linkedin.com/in/kristian-vepsäläinen)</span>.</span>
+<span id="cb1-122"><a href="#cb1-122" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-123"><a href="#cb1-123" aria-hidden="true" tabindex="-1"></a>The law was never meant to be illegible. Let's make it legible, one package at a time.</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button" data-in-quarto-modal=""><i class="bi"></i></button></div>
+</div></div></div></div></div>
+</div> <!-- /content -->
+<footer class="footer">
+  <div class="nav-footer">
+    <div class="nav-footer-left">
+<p>© 2026 Kristian Vepsäläinen</p>
+</div>   
+    <div class="nav-footer-center">
+      &nbsp;
+    <div class="toc-actions"><ul><li><a href="https://github.com/KristianVepsalainen/KristianVepsalainen.github.io/edit/main/lexverse/index.qmd" class="toc-action"><i class="bi bi-github"></i>Edit this page</a></li><li><a href="https://github.com/KristianVepsalainen/KristianVepsalainen.github.io/issues/new" class="toc-action"><i class="bi empty"></i>Report an issue</a></li></ul></div></div>
+    <div class="nav-footer-right">
+      <ul class="footer-items list-unstyled">
+    <li class="nav-item compact">
+    <a class="nav-link" href="mailto:kristian.vepsalainen@proton.me">
+      <i class="bi bi-envelope" role="img">
+</i> 
+    </a>
+  </li>  
+    <li class="nav-item compact">
+    <a class="nav-link" href="https://www.linkedin.com/in/kristian-vepsäläinen">
+      <i class="bi bi-linkedin" role="img">
+</i> 
+    </a>
+  </li>  
+    <li class="nav-item compact">
+    <a class="nav-link" href="https://github.com/KristianVepsalainen">
+      <i class="bi bi-github" role="img">
+</i> 
+    </a>
+  </li>  
+</ul>
+    </div>
+  </div>
+</footer>
+
+
+
+
+<script src="../site_libs/quarto-html/zenscroll-min.js"></script>
+</body></html>

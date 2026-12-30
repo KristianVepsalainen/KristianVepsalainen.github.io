@@ -76,3 +76,4 @@ blog.feed-full-staged
 .Rproj.user
 .httr-oauth
 .quarto
+data/ai-eval/raw/

@@ -154,7 +154,8 @@ jobs:
             "finlex",
             "coin",
             "fixest",
-            "scoringRules"
+            "ggdist",
+            "distributional"
           ))
 
         shell: Rscript {0}

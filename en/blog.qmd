@@ -1,0 +1,21 @@
+---
+title: "Evidence for AI governance"
+subtitle: "AI evaluation, quantitative AI risk, AI policy research and algorithmic accountability."
+lang: en
+comments: false
+css: [styles-en.css, styles-en-posts.css]
+title-block-banner: false
+listing:
+  contents: posts
+  type: default
+  sort: "date desc"
+  feed: true
+  fields: [date, title, reading-time, description, categories]
+  categories: true
+  sort-ui: false
+  filter-ui: true
+---
+
+{{< include /en/_en-nav.qmd >}}
+
+The world is a distribution. These posts use open data and Bayesian methods to evaluate AI systems, quantify AI risk and measure what AI policy actually does.

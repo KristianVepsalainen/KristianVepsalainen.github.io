@@ -13,6 +13,7 @@ css: styles-en.css
   <a href="/en/index.html" class="active">Home</a>
   <a href="/en/about.html">About</a>
   <a href="/en/work.html">Work</a>
+  <a href="/en/blog.html">Blog</a>
   <a href="/fractional/fractional.html">Fractional HoD</a>
   <a href="/whitepapers.html">Whitepapers</a>
   <a href="/talks.html">Talks</a>

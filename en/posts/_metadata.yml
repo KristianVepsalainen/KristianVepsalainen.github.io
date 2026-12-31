@@ -1,0 +1,8 @@
+lang: en
+css: [../styles-en.css, ../styles-en-posts.css]
+include-before-body: ../_en-nav.html
+title-block-banner: false
+author: "Kristian Vepsäläinen"
+license: "CC BY 4.0"
+citation: true
+google-scholar: true

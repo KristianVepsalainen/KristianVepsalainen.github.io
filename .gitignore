@@ -79,3 +79,4 @@ blog.feed-full-staged
 data/ai-eval/raw/
 posts/*.html
 posts/*.rmarkdown
+_freeze/temp/

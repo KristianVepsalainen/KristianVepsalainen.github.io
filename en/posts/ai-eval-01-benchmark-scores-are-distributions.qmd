@@ -1,0 +1,357 @@
+---
+title: "Benchmark scores are distributions, not numbers"
+description: "AI leaderboards rank models by a single score. Re-analysing 79 models question by question shows how much of the ranking is real and how much is noise."
+date: 2027-01-12
+categories: [AI evaluation, Bayesian, Counterfactual, Forecast, Open data]
+---
+
+{{< include /en/_en-nav.qmd >}}
+
+```{r}
+#| label: setup
+#| include: false
+library(here)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(ggdist)
+library(qs2)
+library(knitr)
+select <- dplyr::select
+filter <- dplyr::filter
+
+dat_dir <- here("data", "ai-eval")
+res        <- qs_read(file.path(dat_dir, "ai-eval-01-results.qs2"))
+mmlu       <- qd_read(file.path(dat_dir, "ai-eval-mmlu-pro.qs2"))
+models_all <- qd_read(file.path(dat_dir, "ai-eval-models.qs2"))
+
+stopifnot(
+  is.list(res),
+  all(c("posteriorit", "sijoitukset", "parit_mmlu", "parit_gpqa",
+        "counterfactual", "split_half", "cross_rho",
+        "rank_draws_mmlu", "gpqa_leveyssuhde") %in% names(res)),
+  n_distinct(res$posteriorit$model) == sum(models_all$haettu)
+)
+
+short <- function(x) sub(".*/", "", x)
+pct   <- function(x, d = 0) paste0(formatC(100 * x, format = "f", digits = d), "%")
+pp    <- function(x, d = 1) paste(formatC(100 * x, format = "f", digits = d), "percentage points")
+num1  <- function(x) sub("^-0\\.0$", "0.0", formatC(100 * x, format = "f", digits = 1))
+
+teal <- "#1f8577"
+theme_set(theme_minimal(base_size = 12) +
+            theme(panel.grid.minor = element_blank(),
+                  plot.title.position = "plot"))
+
+# Key numbers used in the text
+n_models   <- n_distinct(res$posteriorit$model)
+n_selected <- nrow(models_all)
+n_items    <- 12032
+
+mm  <- res$sijoitukset |> filter(benchmark == "MMLU-Pro")
+pm  <- res$posteriorit |> filter(benchmark == "MMLU-Pro")
+pg  <- res$posteriorit |> filter(benchmark == "GPQA")
+acc_at <- function(r) pm$acc[match(mm$model[mm$rank_obs == r], pm$model)]
+
+gap_4_5   <- acc_at(4) - acc_at(5)
+p10_rank10 <- mm$p_top10[mm$rank_obs == 10]
+p10_rank13 <- mm$p_top10[mm$rank_obs == 13]
+width_mmlu <- median(pm$hi - pm$lo)
+width_gpqa <- median(pg$hi - pg$lo)
+
+adj_mmlu <- res$parit_mmlu |> filter(vierekkaiset)
+adj_gpqa <- res$parit_gpqa |> filter(vierekkaiset)
+sig_mmlu <- sum(adj_mmlu$p_holm < 0.05)
+sig_gpqa <- sum(adj_gpqa$p_holm < 0.05)
+
+cf_m <- res$counterfactual |> filter(benchmark == "MMLU-Pro")
+cf_g <- res$counterfactual |> filter(benchmark == "GPQA")
+
+sh_sum <- res$split_half |>
+  group_by(benchmark) |>
+  summarise(rho = median(spearman),
+            leader = mean(karki_pysyy),
+            top10 = mean(top10_paallekkain), .groups = "drop")
+sh_m <- sh_sum |> filter(benchmark == "MMLU-Pro")
+sh_g <- sh_sum |> filter(benchmark == "GPQA")
+
+rho_med <- median(res$cross_rho)
+rho_ci  <- quantile(res$cross_rho, c(0.025, 0.975))
+
+key_changes <- mmlu |>
+  distinct(doc_id, answer_index) |>
+  count(doc_id) |>
+  filter(n > 1) |>
+  nrow()
+
+stopifnot(nrow(adj_mmlu) == 19, nrow(adj_gpqa) == 19, key_changes > 0)
+```
+
+## The short answer
+
+AI models are compared on public leaderboards, where each model gets one score and one position. I re-analysed `r n_models` of the best-performing models on the Open LLM Leaderboard question by question, using two of its tests: MMLU-Pro with `r format(n_items, big.mark = ",")` questions and GPQA with 546 unique questions. The results:
+
+- **On the large test, only `r sig_mmlu` of the 19 neighbouring pairs in the top 20 are genuinely different.** In the other `r 19 - sig_mmlu` pairs, the order could just as well be the other way round.
+- **On the small test, none of the 19 neighbouring pairs can be told apart.** If the questions had been drawn again from the same pool, the top-ranked model would keep its place only `r pct(cf_g$sama_karki)` of the time.
+- **The model ranked 10th has only a `r pct(p10_rank10)` chance of truly belonging to the top 10.** The model ranked 13th still has a `r pct(p10_rank13)` chance.
+- **"The best model" depends on which test you pick.** The rank correlation between the two tests is only `r formatC(rho_med, format = "f", digits = 2)`.
+- **The leaderboard makes its small test look more precise than it is.** It counts some GPQA questions up to three times. When each question is counted once, the uncertainty range is `r pct(res$gpqa_leveyssuhde - 1)` wider.
+
+A leaderboard position is not a fact. It is one draw from a distribution of positions the model could have received.
+
+## Why this matters for decision-makers
+
+Leaderboards are used to make real decisions. Companies pick which model to buy or build on, procurement teams compare vendors, and journalists write that one model "beats" another. Regulation is moving the same way: the EU AI Act requires providers of high-risk AI systems to declare their levels of accuracy and the metrics used in the instructions for use (Article 15).
+
+If a difference of half a percentage point decides a contract, someone should first check whether that difference is larger than the noise. This post shows how to do that check with open data, and what happens when it is skipped.
+
+## The data
+
+The [Open LLM Leaderboard](https://huggingface.co/docs/leaderboards/open_llm_leaderboard/about) was run by Hugging Face from 2023 until it was archived in 2025. It evaluated thousands of openly available language models on the same tests with the same settings, and it published every model's answer to every question. That makes it one of the very few places where model rankings can be checked independently.
+
+I selected the 60 models with the highest overall average and the 30 best models from major official developers, such as Meta, Alibaba (Qwen), Mistral and NVIDIA. The two groups overlap, so the selection contained `r n_selected` models. Flagged models and models removed from Hugging Face were left out.
+
+For each model I downloaded whether it answered each question correctly. Before any analysis, I recalculated every model's score from these answers and compared it with the official leaderboard figure. For `r n_models` models the two agree exactly, to the last decimal. Three models were dropped:
+
+- **One model had no published question-level answers.**
+- **For two models, the published answers do not reproduce the leaderboard figure.** For Meta's Llama-3.1-70B-Instruct, the published answers give a GPQA score about four percentage points lower than the score shown on the leaderboard. I could not find a published evaluation run that matches the displayed figure, so I left both models out rather than guess.
+
+Two further observations about the data matter for interpretation:
+
+- **The answer key changed during the leaderboard's lifetime.** In `r key_changes` MMLU-Pro questions, models evaluated at different times were marked against different correct answers, because the test's maintainers corrected errors in the key. This is a small share of the test, but it is the same order of magnitude as many of the differences between top models.
+- **GPQA's three parts overlap.** The test comes in three versions: "diamond" (198 questions) is part of "main" (448 questions), which is part of "extended" (546 questions). The leaderboard pools all three, so it counts 1,192 answers from only 546 different questions. I use each question once.
+
+::: {.callout-note title="Fact box: the two tests"}
+**MMLU-Pro** ([Wang et al. 2024](https://arxiv.org/abs/2406.01574), NeurIPS Datasets and Benchmarks) contains about 12,000 multiple-choice questions across 14 subjects, from law and economics to physics and health. Each question has up to ten answer options, so guessing gives about 10% correct.
+
+**GPQA** ([Rein et al. 2024](https://arxiv.org/abs/2311.12022), COLM) contains graduate-level questions in biology, physics and chemistry. They were written so that experts in the field can answer them, but skilled non-experts with internet access cannot. Because writing such questions is slow and expensive, the test is small.
+
+Small tests are not bad tests. A small test simply gives a less precise measurement, and that imprecision should be reported.
+:::
+
+## The method, and why this method
+
+The analysis asks three questions. Each needs a different tool, and I explain the choice of each in plain terms.
+
+**1. How precise is a single score?** A score is the share of questions a model answered correctly. If the test had contained different questions of the same kind, the score would have been slightly different. I describe that uncertainty with a *Bayesian* model. Bayesian statistics expresses uncertainty as a distribution: instead of saying "the score is 73%", it says "the score is most likely around 73%, and with 95% probability it lies between 72.2% and 73.8%". That range is called a *credible interval*. The model used here (beta-binomial) is the standard model for "how many out of how many" and gives exact results.
+
+**2. How certain is a model's rank?** Ranks depend on all models at once, so I use a technique called the *Bayesian bootstrap*. It works like this: the test is "redrawn" 4,000 times by giving each question a random weight, and all models are re-scored with the same weights each time. This keeps an important feature of the data. All models answered the same questions, so a question that is hard for one model tends to be hard for the others too. Every redraw produces a new ranking, and the 4,000 rankings together show how likely each model is to land in each position.
+
+**3. Which differences between two models are real?** For pairs of models I use the *exact McNemar test*. When two models answer the same questions, the questions both got right or both got wrong say nothing about which model is better. The only informative questions are those where one model was right and the other wrong. McNemar's test checks whether those split decisions favour one model more than chance would. Because I test 190 pairs, some would look significant by luck alone, so I apply the *Holm correction*, which raises the bar for each test so that the risk of even one false finding stays at 5%. Alongside each test I report the size of the difference with a 95% interval, because a test result alone does not say whether a difference is large enough to matter.
+
+## Results
+
+### A score is a range, not a point
+
+```{r}
+#| label: fig-posteriors
+#| fig-cap: "Uncertainty in the scores of the top 20 models. Each shape shows where the model's true score most likely lies; the black line marks the 95% range."
+#| fig-height: 8
+top20 <- mm |> filter(rank_obs <= 20) |> arrange(rank_obs) |> pull(model)
+
+post_plot <- res$posteriorit |>
+  filter(model %in% top20) |>
+  mutate(malli = factor(short(model), levels = rev(short(top20))),
+         benchmark = factor(benchmark, levels = c("MMLU-Pro", "GPQA")))
+
+ggplot(post_plot,
+       aes(y = malli, xdist = distributional::dist_beta(1 + k, 1 + n - k))) +
+  stat_halfeye(.width = 0.95, fill = teal, alpha = 0.8,
+               normalize = "groups", point_size = 1.2) +
+  facet_wrap(~ benchmark, scales = "free_x") +
+  scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(x = "Share of questions answered correctly", y = NULL)
+```
+
+**How to read the chart.** Each row is one model, ordered by its rank on MMLU-Pro. The green shape shows where the model's true score most likely lies: the taller the shape at a point, the more likely that value. The thin black line under the shape covers the values that are 95% likely. The left panel shows MMLU-Pro and the right panel GPQA. The two panels have different horizontal scales, because GPQA is a harder test and all models score lower on it.
+
+On MMLU-Pro the shapes are narrow: the typical 95% range is `r pp(width_mmlu)` wide. On GPQA they are about `r round(width_gpqa / width_mmlu)` times wider, `r pp(width_gpqa)`. With 12,000 questions a score is measured fairly precisely; with 546 it is not. Notice also that the right panel is a jumble. The order that MMLU-Pro produces does not carry over to GPQA.
+
+### A rank is a probability, not a position
+
+```{r}
+#| label: fig-ranks
+#| fig-cap: "Probability that each of the top 20 MMLU-Pro models would land in each rank if the test questions were drawn again."
+#| fig-height: 7
+rd <- res$rank_draws_mmlu
+stopifnot(ncol(rd) == 20, nrow(rd) == res$B)
+
+heat <- as_tibble(rd) |>
+  pivot_longer(everything(), names_to = "model", values_to = "rank") |>
+  count(model, rank) |>
+  mutate(p = n / nrow(rd)) |>
+  filter(rank <= 20) |>
+  mutate(malli = factor(short(model), levels = rev(short(colnames(rd)))))
+
+ggplot(heat, aes(rank, malli, fill = p)) +
+  geom_tile(colour = "white") +
+  scale_fill_gradient(low = "#eef5f4", high = teal,
+                      labels = scales::percent_format(accuracy = 1),
+                      name = "Probability") +
+  scale_x_continuous(breaks = 1:20, expand = c(0, 0)) +
+  labs(x = "Rank in a redrawn test", y = NULL)
+```
+
+**How to read the chart.** Each row is a model and each column a possible rank. The darker a square, the more often the model received that rank in the 4,000 redrawn tests. If a ranking were perfectly certain, every row would have a single dark square on the diagonal.
+
+The top six models are certain: each sits in one or two squares. From rank 7 onwards the squares spread out into a wide band. The model ranked 10th lands anywhere between rank `r mm$rank_lo[mm$rank_obs == 10]` and `r mm$rank_hi[mm$rank_obs == 10]`.
+
+```{r}
+#| label: tbl-top15
+#| tbl-cap: "The top 15 models on MMLU-Pro with uncertainty."
+mm |>
+  filter(rank_obs <= 15) |>
+  left_join(pm, by = c("model", "benchmark")) |>
+  transmute(
+    Rank = rank_obs,
+    Model = short(model),
+    Score = pct(acc, 1),
+    `95% range of score` = paste(pct(lo, 1), "to", pct(hi, 1)),
+    `95% range of rank` = if_else(rank_lo == rank_hi, as.character(rank_lo),
+                                  paste(rank_lo, "to", rank_hi)),
+    `Chance of being in top 10` = pct(p_top10)
+  ) |>
+  kable(align = "rlrrrr")
+```
+
+The table says the same in numbers. A model's "rank 9" should be read as "somewhere between rank 7 and 13". Some leaderboards show these ranges; most do not.
+
+One pattern in the table deserves a neutral note. The four highest-scoring models come from the same family of fine-tuned 78-billion-parameter models and lead the fifth model by `r pp(gap_4_5)`. That is an unusually large lead for fine-tuned versions of openly available base models. The data shows the lead but cannot say what causes it.
+
+### Which differences are real?
+
+```{r}
+#| label: tbl-pairs
+#| tbl-cap: "Neighbouring pairs in the MMLU-Pro top 20. Difference = score of the higher-ranked model minus the lower-ranked one."
+adj_mmlu |>
+  transmute(
+    Ranks = paste(pos_a, "vs", pos_b),
+    `Higher-ranked` = short(model_a),
+    `Lower-ranked` = short(model_b),
+    Difference = pp(diff),
+    `95% range` = paste(num1(diff_lo), "to", num1(diff_hi)),
+    `Adjusted p` = formatC(p_holm, format = "g", digits = 2),
+    Verdict = if_else(p_holm < 0.05, "Different", "Cannot tell apart")
+  ) |>
+  kable(align = "llllrrl")
+```
+
+**How to read the table.** Each row compares two models that sit next to each other on the leaderboard. "Difference" is how much higher the first model scored. "95% range" shows how large the difference could plausibly be; if the range includes zero or negative values, the lower-ranked model could in fact be the better one. The "adjusted p" value is the result of McNemar's test after the Holm correction. It answers the question: "if the two models were equally good, how surprising would a difference this large be?" Values below 0.05 are conventionally treated as a real difference.
+
+Only `r sig_mmlu` of 19 pairs pass. The clear gaps are at the very top: apart from the models ranked 3rd and 4th, which cannot be told apart, the top six are well separated. Below rank six, every neighbouring pair is statistically indistinguishable. On GPQA the result is starker: `r sig_gpqa` of 19 neighbouring pairs can be told apart.
+
+::: {.callout-note title="Fact box: league tables have been here before"}
+The problem is not new and not specific to AI. Statisticians studied it decades ago in hospital and school league tables. [Goldstein and Spiegelhalter (1996)](https://doi.org/10.2307/2983325), in the *Journal of the Royal Statistical Society*, showed that once uncertainty is accounted for, most institutions in such tables cannot be reliably ranked against each other, and that only those clearly at the top or bottom stand out. They recommended publishing rank intervals instead of single positions.
+
+The AI leaderboard above shows exactly this pattern: a few clearly separated models at the top, and a large middle group whose order is largely a matter of chance.
+:::
+
+::: {.callout-note title="Fact box: what research says about machine learning comparisons"}
+Methodological reviews in machine learning have repeatedly found that model comparisons are often reported without uncertainty or significance tests. [Dror et al. (2018)](https://aclanthology.org/P18-1128/) surveyed research in natural language processing and found that statistical significance testing was frequently missing or misapplied. [Card et al. (2020)](https://aclanthology.org/2020.emnlp-main.745/) showed that many published comparisons are *underpowered*: the test sets are too small to detect the differences being claimed.
+
+More recent work focuses on language model evaluations specifically. [Miller (2024)](https://arxiv.org/abs/2411.00640) recommends reporting error bars, comparing models question by question rather than by overall scores, and accounting for questions that come in related groups. [Madaan et al. (2024)](https://arxiv.org/abs/2406.10229) measured how much benchmark scores vary from run to run and concluded that small score differences are often within that variation.
+
+I am not aware of a meta-analysis that pools these findings, so the box relies on individual methodological studies.
+:::
+
+## Counterfactual scenarios
+
+A counterfactual asks "what if?". Here the question is how the leaderboard's message would change under different, equally reasonable choices.
+
+```{r}
+#| label: tbl-counterfactuals
+#| tbl-cap: "How the leaderboard's message changes under alternative, equally reasonable choices."
+tibble(
+  Scenario = c(
+    "The MMLU-Pro questions are drawn again from the same pool",
+    "The GPQA questions are drawn again from the same pool",
+    "GPQA uncertainty is calculated from unique questions only",
+    "Models are ranked by GPQA instead of MMLU-Pro"
+  ),
+  `What happens` = c(
+    paste0("Top model keeps its place ", pct(cf_m$sama_karki),
+           " of the time. On average ", formatC(cf_m$top10_paysyy_ka, format = "f", digits = 1),
+           " of 10 top models stay in the top 10. The whole top 10 is unchanged ",
+           pct(cf_m$top10_kokonaan_sama), " of the time."),
+    paste0("Top model keeps its place ", pct(cf_g$sama_karki),
+           " of the time. On average ", formatC(cf_g$top10_paysyy_ka, format = "f", digits = 1),
+           " of 10 top models stay in the top 10. The whole top 10 is unchanged ",
+           pct(cf_g$top10_kokonaan_sama, 1), " of the time."),
+    paste0("Uncertainty ranges become ", pct(res$gpqa_leveyssuhde - 1),
+           " wider than when the leaderboard's 1,192 answers are treated as independent."),
+    paste0("Rank correlation with the MMLU-Pro order is ",
+           formatC(rho_med, format = "f", digits = 2), " (95% range ",
+           formatC(rho_ci[1], format = "f", digits = 2), " to ",
+           formatC(rho_ci[2], format = "f", digits = 2), ").")
+  )
+) |>
+  kable(align = "ll")
+```
+
+The first two rows show what the uncertainty means in practice. On the large test, the very top is stable but the full top 10 would come out identically in only about one test in six. On the small test, even the leader is a coin toss. The third row shows the cost of the leaderboard's pooling: its GPQA figures look about one and a half times more precise than the data supports. The fourth row shows that the choice of test is itself a decision with consequences, and it is rarely presented as one.
+
+## Forecast: does a ranking predict anything?
+
+A ranking is only useful if it predicts how models will perform on questions they were not ranked on. I tested this directly. The questions were split at random into two halves, the models were ranked on the first half, and I checked how well that ranking predicted the ranking on the second half. This was repeated 500 times.
+
+```{r}
+#| label: fig-splithalf
+#| fig-cap: "How well a ranking from one half of the test predicts the ranking from the other half, over 500 random splits."
+#| fig-height: 3.5
+ggplot(res$split_half |>
+         mutate(benchmark = factor(benchmark, levels = c("GPQA", "MMLU-Pro"))),
+       aes(x = spearman, y = benchmark)) +
+  stat_halfeye(fill = teal, alpha = 0.8, .width = 0.95) +
+  scale_x_continuous(limits = c(0, 1)) +
+  labs(x = "Rank correlation between the two halves (1 = identical order)", y = NULL)
+```
+
+**How to read the chart.** The horizontal axis measures how similar the two rankings are. A value of 1 means the two halves put the models in exactly the same order; a value of 0 means the orders have nothing in common. The shape shows how often each value occurred in the 500 splits.
+
+On MMLU-Pro the two halves agree almost perfectly (median correlation `r formatC(sh_m$rho, format = "f", digits = 2)`), the top model is the same in `r pct(sh_m$leader)` of splits, and on average `r formatC(sh_m$top10, format = "f", digits = 1)` of the top 10 models coincide. On GPQA the agreement is much weaker (median `r formatC(sh_g$rho, format = "f", digits = 2)`), the top model is the same in only `r pct(sh_g$leader)` of splits, and only `r formatC(sh_g$top10, format = "f", digits = 1)` of the top 10 coincide. In other words, a GPQA ranking from half the questions picks the same winner as the other half less than one time in ten.
+
+```{r}
+#| label: fig-cross
+#| fig-cap: "Each dot is one model. Lines show the 95% range of each score."
+#| fig-height: 5
+sc <- res$posteriorit |>
+  mutate(benchmark = recode(benchmark, "MMLU-Pro" = "mmlu", "GPQA" = "gpqa")) |>
+  select(model, benchmark, acc, lo, hi) |>
+  pivot_wider(names_from = benchmark, values_from = c(acc, lo, hi))
+stopifnot(nrow(sc) == n_models, !anyNA(sc))
+
+ggplot(sc, aes(acc_mmlu, acc_gpqa)) +
+  geom_linerange(aes(ymin = lo_gpqa, ymax = hi_gpqa), colour = teal, alpha = 0.35) +
+  geom_linerange(aes(xmin = lo_mmlu, xmax = hi_mmlu), colour = teal, alpha = 0.35) +
+  geom_point(colour = teal, size = 1.8) +
+  scale_x_continuous(labels = scales::percent_format(accuracy = 1)) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(x = "MMLU-Pro score", y = "GPQA score")
+```
+
+**How to read the chart.** Each dot is one model: its horizontal position is its MMLU-Pro score and its vertical position its GPQA score. If the two tests measured the same thing, the dots would form a rising line. The vertical lines are much longer than the horizontal ones because GPQA scores are far less precise.
+
+The dots form a loose cloud. The four models with the highest MMLU-Pro scores, on the right, are not clearly ahead on GPQA. The rank correlation of `r formatC(rho_med, format = "f", digits = 2)` means that knowing a model's MMLU-Pro rank tells you something, but not much, about its GPQA rank. "Best model" is not a property of the model alone; it is a property of the model and the test together.
+
+## Limitations
+
+- **The analysis treats questions as a sample from a larger pool of similar questions.** That is the right assumption when the aim is to generalise beyond the specific test, which is almost always the aim. If someone cares only about these exact questions, the uncertainty would be smaller.
+- **Questions within a subject are related.** MMLU-Pro groups questions into 14 subjects. Treating questions as independent may make the MMLU-Pro ranges slightly too narrow, so the uncertainty shown here is if anything an underestimate.
+- **The leaderboard used one set of evaluation settings.** Different prompts, answer formats or random seeds can move scores further. That source of variation is not included here and would add to the uncertainty.
+- **The selection covers top models, not all models.** Rankings among weaker models may be more or less stable.
+- **The leaderboard is archived.** The models are from 2024 and early 2025. The statistical lesson does not depend on which models are on top, but the specific rankings are historical.
+
+## How to use this in your organisation
+
+The method in this post is not limited to AI leaderboards. It applies wherever someone ranks things by a single number measured on a limited sample.
+
+- **Buying AI.** Before choosing between two vendors whose models score 71% and 72% on a benchmark, ask for question-level results or run both models on a few hundred of your own cases. A paired comparison like the one above tells you within a day whether the difference is real. A contract can then set an acceptance threshold as a lower bound of a credible interval rather than a headline score.
+- **Checking vendor claims.** "Our model ranks first" is a claim about a distribution. Ask what the probability of ranking first is. If the vendor cannot answer, the claim is incomplete.
+- **Meeting regulatory requirements.** The EU AI Act requires declared accuracy levels for high-risk systems. A declared accuracy without an uncertainty range invites questions from a supervisor; a declared accuracy with a credible interval and the test size behind it answers them in advance.
+- **Choosing between internal models.** Data science teams often pick the model with the best validation score. If the validation set is small, the "best" model may be best by luck. The split-half check above takes minutes and shows whether the winner is stable.
+- **Ranking people, branches and products.** Sales team league tables, customer satisfaction rankings of branches, supplier scorecards and school or hospital comparisons all have the same structure. A branch that drops from 3rd to 9th may not have changed at all. Rank intervals prevent rewarding and punishing noise.
+- **Board and management reporting.** A one-page chart like the rank heatmap above shows a board which differences are real and which are not. It moves discussion from "why did we fall two places?" to "did anything actually change?"
+
+I help organisations evaluate AI systems independently, quantify the uncertainty in their metrics and build decision rules that hold up to scrutiny. If you are choosing between AI models, preparing for AI Act requirements or wondering whether your internal rankings measure anything real, [get in touch](mailto:kristian.vepsalainen@proton.me).
+
+*The data and code for this post are openly available in the [site's GitHub repository](https://github.com/KristianVepsalainen/KristianVepsalainen.github.io). Data: Open LLM Leaderboard, Hugging Face. Analysis: R, using the Bayesian bootstrap, beta-binomial models and exact McNemar tests.*

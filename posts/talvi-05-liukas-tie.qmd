@@ -1,11 +1,10 @@
 ---
 title: "Talvi, osa 5: Liukas tie: talvi ja tieliikenneonnettomuudet"
 subtitle: "Talvella ajetaan vähemmän ja hitaammin, mutta keli on petollinen. Kuinka paljon lumi, nollakeli ja ensilumi lisäävät henkilövahinkoon johtaneita onnettomuuksia 19 maakunnassa?"
-date: "2026-12-22"
+date: "2026-12-29"
 author: "Kristian Vepsäläinen"
 categories: [talvi, avoin data, liikenneturvallisuus, bayesilaiset menetelmät, ennuste, vastaskenaariot]
 lang: fi
-draft: true
 freeze: auto
 execute:
   warning: false

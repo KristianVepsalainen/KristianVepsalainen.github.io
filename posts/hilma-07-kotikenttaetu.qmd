@@ -1,0 +1,342 @@
+---
+title: "Julkinen raha ei valehtele, osa 7: Kotikenttäetu"
+description: "Voittaako paikallinen yritys julkisen kilpailutuksen useammin kuin sattuma selittäisi? Etäisyydet postinumeroista, satunnaistettu vastaskenaario, kartta ja bayesilainen malli."
+author: "Kristian Vepsäläinen"
+date: today
+categories: [Hilma, julkiset hankinnat, alueet, kartat, bayes, ennustaminen]
+lang: fi
+draft: true
+format:
+  html:
+    code-fold: true
+    code-summary: "Näytä koodi"
+    toc: true
+    toc-depth: 3
+execute:
+  warning: false
+  message: false
+  freeze: auto
+---
+
+```{r}
+#| label: setup
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(here)
+  library(qs2)
+  library(brms)
+  library(ggdist)
+  library(patchwork)
+  library(sf)
+  library(giscoR)
+})
+select <- dplyr::select
+filter <- dplyr::filter
+set.seed(2026)
+options(mc.cores = 4)
+
+source(here("R", "hilma", "hilma-io.R"))
+source(here("R", "hilma", "hilma-eforms-parse.R"))
+source(here("R", "hilma", "hilma-helpers.R"))
+
+models_dir <- here("data", "hilma", "models")
+dir.create(models_dir, showWarnings = FALSE, recursive = TRUE)
+
+ef      <- ef_load()
+deflate <- make_deflator(hd("eurostat_hicp_fi"))
+lp      <- lot_panel(ef, deflate)
+paavo   <- hd("paavo_postinumerot")
+stopifnot(all(c("postinumero", "kunta", "x_tm35", "y_tm35") %in% names(paavo)))
+```
+
+```{r}
+#| label: data-prep
+
+pc <- paavo |> select(postinumero, kunta, x = x_tm35, y = y_tm35)
+clean_pc <- function(x) str_pad(str_extract(x, "\\d{5}"), 5, pad = "0")
+
+aw <- lp |>
+  filter(awarded, n_winners == 1, procedure != "Suorahankinta", nature != "Muu / tuntematon") |>
+  mutate(winner_fi = is.na(winner_country) | winner_country %in% c("FIN", "FI"),
+         b_pc = clean_pc(buyer_postal), w_pc = clean_pc(winner_postal))
+
+n_aw <- nrow(aw)
+foreign_share <- mean(!aw$winner_fi)
+
+geo <- aw |>
+  filter(winner_fi) |>
+  inner_join(pc |> rename(b_pc = postinumero, b_kunta = kunta, bx = x, by = y), by = "b_pc") |>
+  inner_join(pc |> rename(w_pc = postinumero, w_kunta = kunta, wx = x, wy = y), by = "w_pc") |>
+  mutate(dist_km = sqrt((bx - wx)^2 + (by - wy)^2) / 1000,
+         same_kunta = b_kunta == w_kunta,
+         local30 = dist_km <= 30)
+
+geo_rate <- nrow(geo) / sum(aw$winner_fi)
+stopifnot(nrow(geo) > 3000, all(geo$dist_km >= 0), max(geo$dist_km) < 1300)
+```
+
+## Lyhyesti
+
+- Julkisessa kilpailutuksessa tarjoajan kotipaikka ei saa vaikuttaa valintaan. Silti paikallinen yritys voi voittaa useammin: se tuntee asiakkaan, sen kustannukset ovat lähellä pienemmät ja se jättää tarjouksen todennäköisemmin.
+- Laskin `r num(nrow(geo))` kilpailutuksen ostajan ja voittajan välisen etäisyyden postinumeroiden perusteella. **Mediaanietäisyys oli `r num(median(geo$dist_km))` kilometriä**, ja `r pct(mean(geo$local30))` voittajista sijaitsi alle 30 kilometrin päässä ostajasta.
+- Rakensin vastaskenaarion, jossa voittaja arvotaan saman alan ja vuoden voittajien joukosta sijainnista riippumatta. Ero todellisuuteen on kotikenttäetu.
+- Bayesilainen malli kertoo, missä hankinnoissa etu on suurin ja vaikuttaako kilpailu siihen.
+
+## Miksi sijainti voi ratkaista?
+
+Kotikenttäetu ei tarkoita automaattisesti, että hankintayksikkö suosisi paikallisia lainvastaisesti. Etu voi syntyä monesta syystä:
+
+- **Kustannukset**: siivous-, kunnossapito- ja kuljetuspalvelussa matka maksaa, joten lähellä oleva yritys pystyy hinnoittelemaan edullisemmin.
+- **Tieto**: paikallinen yritys kuulee tulevasta hankinnasta aiemmin ja ymmärtää asiakkaan tarpeet paremmin.
+- **Tarjoaminen**: kaukana oleva yritys ei edes tarjoa, koska se ei usko voittavansa tai ei huomaa ilmoitusta.
+- **Suosiminen**: hankintayksikkö voi kirjoittaa tarjouspyynnön, joka sopii parhaiten tutulle toimittajalle.
+
+Datasta ei voi erottaa näitä syitä toisistaan. Siitä voi kuitenkin mitata, **kuinka paljon suurempi paikallisten osuus on kuin sattuma selittäisi**, ja missä hankinnoissa ero on suurin.
+
+::: {.callout-tip title="Sanasto"}
+- **Etäisyys**: linnuntie-etäisyys ostajan ja voittajan postinumeroalueiden keskipisteiden välillä Tilastokeskuksen Paavo-aineiston koordinaateilla. Tieverkkoa pitkin matka on pidempi.
+- **Paikallinen voittaja**: alle 30 kilometrin päässä ostajasta sijaitseva voittaja.
+- **Satunnaistettu vastaskenaario** (permutaatiotesti): sama data, jossa voittajien sijainnit sekoitetaan satunnaisesti saman alan ja vuoden sisällä. Se kertoo, millainen etäisyysjakauma olisi, jos sijainnilla ei olisi merkitystä.
+:::
+
+## Aineisto
+
+Aineisto on eForms-jälki-ilmoitukset, joissa on yksi voittaja. Suorahankinnat on jätetty pois, koska niissä ei kilpailla.
+
+- Kilpailutettuja osia, joissa oli yksi voittaja, oli `r num(n_aw)`. Niistä `r pct(foreign_share)` voitti ulkomainen yritys.
+- Suomalaisten voittajien ilmoituksista `r pct(geo_rate)` sisälsi sekä ostajan että voittajan postinumeron, joka löytyi Paavo-aineistosta.
+
+```{r}
+#| label: fig-dist
+#| fig-cap: "Ostajan ja voittajan välisen etäisyyden jakauma (pylväät) ja vastaskenaario, jossa voittajan sijainti arvotaan saman alan ja vuoden voittajista (viiva)."
+#| fig-height: 5
+
+# Permutaatio: sekoitetaan voittajien koordinaatit saman CPV-pääryhmän ja vuoden sisällä
+perm_once <- function() {
+  geo |>
+    group_by(cpv2, year) |>
+    mutate(i = sample.int(n())) |>
+    mutate(px = wx[i], py = wy[i], pk = w_kunta[i]) |>
+    ungroup() |>
+    transmute(dist_km = sqrt((bx - px)^2 + (by - py)^2) / 1000,
+              same_kunta = b_kunta == pk)
+}
+B <- 500
+perms <- map(seq_len(B), \(b) perm_once())
+null_local <- map_dbl(perms, \(p) mean(p$dist_km <= 30))
+null_kunta <- map_dbl(perms, \(p) mean(p$same_kunta))
+null_dist  <- bind_rows(perms[1:20])$dist_km
+
+obs_local <- mean(geo$local30); obs_kunta <- mean(geo$same_kunta)
+ratio_local <- obs_local / null_local
+p_perm <- (sum(null_local >= obs_local) + 1) / (B + 1)
+
+ggplot() +
+  geom_histogram(data = geo, aes(dist_km, after_stat(density)), binwidth = 10,
+                 fill = pal[["blue"]], colour = "white", linewidth = 0.1) +
+  geom_density(aes(null_dist), colour = pal[["red"]], linewidth = 1, adjust = 0.6) +
+  coord_cartesian(xlim = c(0, 700)) +
+  labs(x = "Etäisyys ostajasta voittajaan (km, linnuntie)", y = "Tiheys",
+       title = "Todellinen etäisyys ja sattuman ennuste")
+```
+
+**Kuvan lukuohje.** Siniset pylväät näyttävät todellisten etäisyyksien jakauman. Korkea pylväs vasemmassa reunassa tarkoittaa, että moni voittaja on aivan ostajan lähellä. Punainen viiva on vastaskenaario: se näyttää, millainen jakauma olisi, jos voittajat jaettaisiin satunnaisesti saman alan ja saman vuoden voittajien kesken. Jos sininen jakauma on vasemmalla punaisen yläpuolella, paikalliset voittavat useammin kuin sattuma selittäisi.
+
+**Tulos.** Todellisuudessa `r pct(obs_local)` voittajista oli alle 30 kilometrin päässä ostajasta. Vastaskenaariossa osuus olisi `r pct(median(null_local))` (95 %:n väli `r ci(null_local, 0.025, 0.975)`). **Paikallinen voittaa siis `r dec(median(ratio_local), 1)`-kertaisesti sattumaan verrattuna.** Saman kunnan yritys voitti `r pct(obs_kunta)` kilpailutuksista, kun sattuma ennustaisi `r pct(median(null_kunta))`.
+
+**Testin valinta.** Permutaatiotesti on luonteva valinta, koska se ei oleta mitään valmista jakaumaa. Se kysyy suoraan, kuinka usein sattuma tuottaisi yhtä suuren paikallisten osuuden kuin havaittiin. `r B` permutaatiosta `r sum(null_local >= obs_local)` tuotti yhtä suuren tai suuremman paikallisten osuuden kuin todellisuudessa havaittiin, joten permutaatiotestin p-arvo on `r if (sum(null_local >= obs_local) == 0) paste("alle", dec(1 / (B + 1), 3)) else dec(p_perm, 3)`. Vaikutuksen koko on yllä kerrottu suhdeluku.
+
+Vastaskenaario on tehty tarkoituksella saman alan ja vuoden sisällä. Jos esimerkiksi rakennusurakoita tehdään vain lähellä, vertailu muiden alojen voittajiin liioittelisi kotikenttäetua.
+
+## Missä kotikenttäetu on suurin?
+
+```{r}
+#| label: by-cpv
+
+perm_cpv <- map_dfr(seq_len(200), function(b) {
+  p <- perms[[b]]
+  geo |> mutate(pl = p$dist_km <= 30) |>
+    group_by(cpv2) |> summarise(null = mean(pl), .groups = "drop") |> mutate(b = b)
+})
+cpv_tab <- geo |> group_by(cpv2) |>
+  summarise(n = n(), obs = mean(local30), med_km = median(dist_km), .groups = "drop") |>
+  filter(n >= 50) |>
+  left_join(perm_cpv |> group_by(cpv2) |> summarise(null = median(null), .groups = "drop"),
+            by = "cpv2") |>
+  mutate(ratio = obs / pmax(null, 0.005), name = cpv_name(cpv2)) |>
+  arrange(desc(ratio))
+```
+
+```{r}
+#| label: fig-cpv
+#| fig-cap: "Paikallisten (alle 30 km) voittajien osuus tuoteluokittain: todellinen (piste) ja sattuman ennuste (risti)."
+#| fig-height: 7
+
+ggplot(slice_head(cpv_tab, n = 20), aes(y = fct_reorder(name, ratio))) +
+  geom_segment(aes(x = null, xend = obs, yend = fct_reorder(name, ratio)), colour = "grey70") +
+  geom_point(aes(x = obs), colour = pal[["navy"]], size = 3) +
+  geom_point(aes(x = null), colour = pal[["red"]], shape = 4, size = 3) +
+  scale_x_continuous(labels = lab_pct) +
+  labs(x = "Paikallisten voittajien osuus", y = NULL,
+       title = "Kotikenttäetu tuoteluokittain")
+```
+
+**Kuvan lukuohje.** Jokainen rivi on tuoteluokka. Sininen piste on todellinen paikallisten voittajien osuus ja punainen risti on osuus, joka syntyisi sattumalta. Mitä pidempi viiva niiden välillä, sitä suurempi kotikenttäetu. Rivit on järjestetty suhdeluvun mukaan, eli ylimpänä ovat luokat, joissa paikalliset voittavat suhteessa eniten. Mukana ovat luokat, joissa on vähintään 50 kilpailutusta.
+
+Jos kärjessä ovat palvelut, joissa matka on osa kustannusta (esimerkiksi siivous, kunnossapito ja kuljetus), tulos on odotettu. Kiinnostavampia ovat luokat, joissa matkalla ei pitäisi olla merkitystä: jos esimerkiksi ohjelmistoissa tai asiantuntijapalveluissa paikalliset voittavat moninkertaisesti, selitys ei ole kuljetuskustannus.
+
+::: {.callout-note title="Faktalaatikko: Rajavaikutukset Euroopan julkisissa hankinnoissa"}
+**Benedikt Herz ja Xosé-Luis Varela-Irimia** analysoivat 1,8 miljoonaa EU:n julkisen hankinnan sopimusta, jotka he paikansivat NUTS3-alueille (*Journal of Economic Geography*, 2020). He mallinsivat hankintavirtoja alueparien välillä niin sanotulla gravitaatiomallilla, joka huomioi etäisyyden, valuutan, kulttuurierot ja muita tekijöitä.
+
+- **Kansallisten rajojen vaikutus oli erittäin suuri kaikissa tavara- ja palveluryhmissä**, vaikka etäisyys ja muut tekijät oli vakioitu.
+- Äärimmäisin tulos: IT-palvelujen kilpailutuksissa paikallinen tarjoaja voitti **lähes 250 kertaa todennäköisemmin** kuin ulkomainen.
+- Myös maiden sisäisillä aluerajoilla oli tutkijoiden mukaan yllättävän suuri vaikutus.
+- Tutkijat selittävät ilmiön ensisijaisesti yritysten tarjouspäätöksillä, mutta eivät voi sulkea pois hankintayksiköiden suosimista.
+
+Meta-analyysia julkisten hankintojen kotikenttäedusta en löytänyt.
+:::
+
+## Bayesilainen malli: mikä ennustaa paikallista voittajaa?
+
+```{r}
+#| label: model
+
+md <- geo |>
+  mutate(log_value_c = log(coalesce(single_value_real, est_value_real)),
+         log_value_c = replace_na(log_value_c - median(log_value_c, na.rm = TRUE), 0),
+         log_bids = log(pmax(coalesce(n_tenders, 1), 1)),
+         has_bids = !is.na(n_tenders))
+
+fit_local <- brm(
+  local30 ~ log_value_c + log_bids + has_bids + nature + regime + (1 | cpv2) + (1 | b_kunta),
+  family = bernoulli(),
+  data   = md,
+  prior  = c(prior(normal(0, 1.5), class = Intercept),
+             prior(normal(0, 1), class = b),
+             prior(exponential(1), class = sd)),
+  chains = 4, iter = 2000, seed = 2026, init = 0,
+  file = file.path(models_dir, "p7_local"), file_refit = "on_change"
+)
+stopifnot(max(rhat(fit_local), na.rm = TRUE) < 1.05)
+
+post <- as_draws_df(fit_local) |> as_tibble()
+or_bids  <- exp(post$b_log_bids * log(2))     # tarjousmäärän kaksinkertaistuminen
+or_value <- exp(post$b_log_value_c * log(10)) # arvon kymmenkertaistuminen
+or_eu    <- exp(post$b_regimeKansallinen)
+```
+
+Malli selittää paikallisen voittajan todennäköisyyttä hankinnan arvolla, tarjousten määrällä, hankintalajilla ja sillä, onko kilpailutus EU- vai kansallinen. Tuoteluokka ja ostajan kunta ovat satunnaisvaikutuksina.
+
+- **Hankinnan koko:** kun arvo kymmenkertaistuu, paikallisen voiton kertoimet muuttuvat `r dec(median(or_value), 2)`-kertaisiksi (90 %:n väli `r ci(or_value, f = \(x) dec(x, 2))`).
+- **Kilpailu:** kun tarjousten määrä kaksinkertaistuu, kertoimet muuttuvat `r dec(median(or_bids), 2)`-kertaisiksi (90 %:n väli `r ci(or_bids, f = \(x) dec(x, 2))`). Todennäköisyys sille, että useampi tarjous **vähentää** kotikenttäetua, on `r pct(mean(or_bids < 1), 0)`.
+- **Kansallinen vs. EU:** kansallisissa kilpailutuksissa kertoimet ovat `r dec(median(or_eu), 2)`-kertaiset EU-kilpailutuksiin verrattuna.
+
+### Kartta: missä ostetaan paikallisesti?
+
+```{r}
+#| label: fig-map
+#| fig-cap: "Paikallisen voittajan todennäköisyys ostajan kunnan mukaan tyypillisessä kilpailutuksessa (mallin ennuste). Pisteen koko kertoo kilpailutusten määrän."
+#| fig-height: 8
+
+kunnat <- md |> group_by(b_kunta) |>
+  summarise(n = n(), x = median(bx), y = median(by), .groups = "drop") |>
+  filter(n >= 20)
+nd_k <- kunnat |> transmute(b_kunta, log_value_c = 0, log_bids = log(3), has_bids = TRUE,
+                            nature = "Palvelut", regime = "Kansallinen", cpv2 = NA)
+ep_k <- posterior_epred(fit_local, newdata = nd_k, re_formula = ~ (1 | b_kunta), ndraws = 1000)
+kunnat$p_local <- apply(ep_k, 2, median)
+kunnat$p_lo <- apply(ep_k, 2, quantile, 0.05); kunnat$p_hi <- apply(ep_k, 2, quantile, 0.95)
+
+fi_outline <- gisco_get_countries(country = "FI", resolution = "10") |> st_transform(3067)
+pts <- st_as_sf(kunnat, coords = c("x", "y"), crs = 3067)
+
+ggplot() +
+  geom_sf(data = fi_outline, fill = "grey95", colour = "grey60") +
+  geom_sf(data = pts, aes(colour = p_local, size = n), alpha = 0.85) +
+  scale_colour_viridis_c(labels = lab_pct, name = "Paikallinen\nvoittaja", option = "plasma") +
+  scale_size_area(max_size = 9, name = "Kilpailutuksia") +
+  theme_void() + theme(legend.position = "right") +
+  labs(title = "Paikallisen voittajan todennäköisyys ostajan kunnassa")
+```
+
+**Kuvan lukuohje.** Jokainen piste on kunta, jonka alueella olevat hankintayksiköt ovat tehneet vähintään 20 kilpailutusta. Pisteen väri kertoo, kuinka todennäköisesti tyypillinen kansallinen palveluhankinta, jossa on kolme tarjousta, päätyy alle 30 kilometrin päässä olevalle yritykselle. Keltainen tarkoittaa suurta ja tumma pientä todennäköisyyttä. Pisteen koko kertoo, kuinka monta kilpailutusta kunnassa tehtiin. Suurissa kaupungeissa paikallisten osuus on luonnostaan suurempi, koska lähellä on paljon yrityksiä. Pienissä kunnissa korkea arvo on yllättävämpi.
+
+```{r}
+#| label: tab-kunnat
+kunnat |> arrange(desc(n)) |> slice_head(n = 15) |>
+  transmute(Kunta = b_kunta, Kilpailutuksia = num(n),
+            `Paikallisen voittajan todennäköisyys` = paste0(pct(p_local, 0), " (", pct(p_lo, 0), "–", pct(p_hi, 0), ")")) |>
+  knitr::kable(caption = "Ennuste: todennäköisyys, että kunnan seuraava tyypillinen kilpailutus päätyy paikalliselle yritykselle (90 %:n väli).")
+```
+
+## Maksaako paikallinen enemmän?
+
+```{r}
+#| label: price
+
+pr <- md |> filter(!is.na(single_value_real), !is.na(est_value_real)) |>
+  mutate(ratio = single_value_real / est_value_real) |>
+  filter(ratio > 0.1, ratio < 10)
+has_pr <- sum(pr$local30) >= 30 && sum(!pr$local30) >= 30
+if (has_pr) {
+  wt_pr <- wilcox.test(log(ratio) ~ local30, data = pr, exact = FALSE)
+  cd_pr <- cliff_delta(log(pr$ratio[pr$local30]), log(pr$ratio[!pr$local30]))
+  med_local <- bb(pr$ratio[pr$local30], fun = wmedian, n = 2000)
+  med_far   <- bb(pr$ratio[!pr$local30], fun = wmedian, n = 2000)
+  diff_med  <- med_local / med_far - 1
+}
+```
+
+Hinnan vertailu on vaikeaa, koska samaa hankintaa ei ole koskaan ostettu sekä paikalliselta että kaukaiselta toimittajalta. Paras saatavilla oleva mittari on voittaneen tarjouksen suhde hankintayksikön omaan arvioon.
+
+`r if (has_pr) paste0("Paikallisilla voittajilla tarjouksen ja arvion suhteen mediaani oli ", dec(median(med_local), 3), " ja kauempaa tulleilla ", dec(median(med_far), 3), ". Ero on ", pct(median(diff_med)), " (90 %:n väli ", ci(diff_med), "). Wilcoxonin testi p ", fi_p(wt_pr$p.value), ", Cliffin delta ", dec(cd_pr, 2), ". ", if (abs(median(diff_med)) < 0.02) "**Paikalliset eivät ole tämän mittarin perusteella kalliimpia.** Kotikenttäetu ei näytä maksavan veronmaksajalle suoraan." else if (median(diff_med) > 0) "**Paikalliset voittajat ovat tämän mittarin perusteella hieman kalliimpia** suhteessa hankintayksikön arvioon." else "**Paikalliset voittajat ovat tämän mittarin perusteella jopa edullisempia**, mikä sopii yhteen kustannusselityksen kanssa.") else "Hintavertailuun ei ole riittävästi havaintoja."`
+
+## Vastaskenaario
+
+```{r}
+#| label: cf
+
+# Kuinka monta kilpailutusta ja euroa vuodessa päätyy paikallisille "yli sattuman"?
+yrs <- n_distinct(md$year)
+excess_n <- (obs_local - null_local) * nrow(md) / yrs
+excess_eur <- (obs_local - null_local) * sum(coalesce(md$single_value_real, 0)) / yrs
+```
+
+Jos kotikenttäetua ei olisi, eli voittajat jakautuisivat sijainnista riippumatta, paikallisille päätyisi vuosittain noin **`r num(median(excess_n))` kilpailutusta vähemmän** (90 %:n väli `r ci(excess_n, f = num)`). Euroina tämä on noin `r eur(median(excess_eur))` vuodessa.
+
+Tämä raha ei ole hukkaa, vaan se on raha, joka jää paikalliseen talouteen eikä siirry muualle. `r if (exists("has_pr") && has_pr) if (abs(median(diff_med)) < 0.02) "Koska paikalliset eivät näytä olevan kalliimpia, kotikenttäetu on tämän datan perusteella pääosin harmitonta." else "Hintaero kertoo, maksaako paikallisuus veronmaksajalle." else ""` Kunnalle se voi olla jopa toivottavaa, kunhan valinta perustuu hintaan ja laatuun eikä sijaintiin. Ongelma syntyy vasta, jos paikallisuus ajaa ulos kilpailijoita ja nostaa hintoja pitkällä aikavälillä.
+
+## Miten tätä voi käyttää käytännössä?
+
+**Hankintayksikölle:** jos oma kunta näkyy kartalla poikkeuksellisen paikallisena, kannattaa tarkistaa, tavoittavatko ilmoitukset muualla toimivat yritykset. Yksinkertaisia keinoja ovat pidempi tarjousaika, markkinakartoitus ja tarjouspyyntöjen kirjoittaminen niin, ettei paikallistuntemus ole edellytys.
+
+**Kunnanvaltuutetulle:** kotikenttäetu ei ole automaattisesti hyvä tai huono asia. Kysymys on, onko se seurausta hinnasta ja laadusta vai siitä, että kilpailijat eivät edes yritä.
+
+**Yritykselle:** tuoteluokat ja kunnat, joissa paikalliset voittavat poikkeuksellisen usein, ovat kahdella tavalla kiinnostavia. Paikalliselle ne ovat vahvuus, jota kannattaa puolustaa. Ulkopuoliselle ne ovat markkinoita, joissa yksikin hyvä tarjous voi muuttaa asetelman.
+
+## Mitä tämä tarkoittaa yrityksellesi?
+
+- **Laajentuminen uusille alueille.** Mallin kuntakohtainen ennuste kertoo, missä ulkopuolisen yrityksen on realistista voittaa ja missä tarvitaan paikallinen kumppani tai toimipiste.
+- **Kumppanuudet ja konsortiot.** Jos kotikenttäetu on suuri, kannattaa harkita yhteistarjousta paikallisen yrityksen kanssa. Data kertoo, missä tämä on kannattavaa.
+- **Toimipisteiden sijoittaminen.** Etäisyyden vaikutus voittotodennäköisyyteen on suora syöte päätökseen siitä, kannattaako avata toimipiste uudelle paikkakunnalle.
+- **Pankit ja rahoittajat.** Paikallisesti toimivan yrityksen julkinen liikevaihto voi olla vakaampi kuin kilpailijoiden, jos kotikenttäetu on suuri. Etu voi kuitenkin kadota, jos ostaja alkaa kilpailuttaa laajemmin.
+- **Elinvoimapolitiikka.** Kunta voi mitata, kuinka paljon sen hankintarahasta jää paikallisille yrityksille ja kuinka paljon tämä poikkeaa siitä, mitä kilpailu yksinään tuottaisi.
+
+Rakennan tällaisia paikkatietoanalyyseja avoimesta ja organisaation omasta datasta. **[Varaa maksuton 30 minuutin keskustelu](https://www.kristianvepsalainen.com)**, niin katsotaan, missä sinun asiakkaasi ovat.
+
+---
+
+### Lähteet
+
+**Data**
+
+- Hilma (hankintailmoitukset.fi), avoin rajapinta (eForms-jälki-ilmoitukset).
+- Tilastokeskus: Paavo, postinumeroalueittainen avoin tieto (koordinaatit ja kunnat).
+- Eurostat/GISCO: valtioiden rajat (giscoR). Eurostat: HICP (`prc_hicp_aind`).
+
+**Tutkimus**
+
+- Herz, B. & Varela-Irimia, X.-L. (2020). Border effects in European public procurement. *Journal of Economic Geography*, 20(6), 1359–1405.
+
+*Koodi: R (tidyverse, brms, ggdist, sf, giscoR). Kaikki analyysit ovat toistettavissa avoimella datalla.*
